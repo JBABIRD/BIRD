@@ -265,6 +265,10 @@ if bpy is not None:
         cp_max: FloatProperty(name="Cp max", default=1.0, soft_min=0.0, soft_max=1.5, precision=2,
                               description="Pressure coefficient shown as red (stagnation: Cp = 1 at the nose)",
                               update=lambda self, ctx: _update_cp_range(self))
+        show_colorbar: BoolProperty(name="Color Bar", default=True,
+                                    description="Show a colour bar with the Cp values in the 3D view while pressure colours are shown "
+                                                "(Material Preview / Rendered with the pressure material, or Solid with attribute colours)",
+                                    update=lambda self, ctx: _redraw_views())
         make_slice: BoolProperty(name="Slice Plane", default=True)
         slice_axis: EnumProperty(name="Slice", items=[('SIDE', "Side", "Vertical plane along the flow"),
                                                       ('TOP', "Top", "Horizontal plane")], default='SIDE')
@@ -958,11 +962,170 @@ if bpy is not None:
         if node is not None:
             node.inputs['From Min'].default_value = st.cp_min
             node.inputs['From Max'].default_value = max(st.cp_max, st.cp_min + 0.01)
+        _redraw_views()
 
-    def _apply_pressure_material(st, objs):
+    def _redraw_views(*_):
+        try:
+            for win in bpy.context.window_manager.windows:
+                for area in win.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        area.tag_redraw()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ colour bar (viewport overlay)
+    BAR_HANDLE = []
+    SOLID_RANGE = (-1.5, 1.0)  # the fixed range of the 'Slipstream Cp' colour attribute shown in Solid view
+
+    def _bar_ticks(lo, hi):
+        span = hi - lo
+        step = 1.0
+        for step in (0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0):
+            if span / step <= 7 + 1e-6:
+                break
+        k0, k1 = math.ceil(lo / step - 1e-6), math.floor(hi / step + 1e-6)
+        return [k * step for k in range(k0, k1 + 1)]
+
+    def _bar_range(context, st):
+        """(lo, hi, speed km/h or None) of what the viewport shows, or None when no pressure colours are shown."""
+        sp = context.space_data
+        if sp is None or sp.type != 'VIEW_3D' or not sp.overlay.show_overlays:
+            return None
+        mat = bpy.data.materials.get(PRESSURE_MAT)
+        speed = mat.get('speed_kmh') if mat is not None else None
+        if sp.shading.type in ('MATERIAL', 'RENDERED'):
+            if mat is None or mat.users == 0:
+                return None
+            return st.cp_min, max(st.cp_max, st.cp_min + 0.01), speed
+        if sp.shading.type == 'SOLID' and sp.shading.color_type == 'VERTEX' and st.has_result:
+            return SOLID_RANGE[0], SOLID_RANGE[1], speed
+        return None
+
+    def _draw_colorbar():
+        try:
+            _draw_colorbar_inner(bpy.context)
+        except Exception:
+            pass
+
+    def _draw_colorbar_inner(context):
+        import blf
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        st = getattr(context.scene, 'slipstream', None)
+        if st is None or not st.show_colorbar:
+            return
+        rng = _bar_range(context, st)
+        if rng is None:
+            return
+        lo, hi, speed = rng
+        region = context.region
+        prefs = context.preferences
+        s = prefs.system.ui_scale or 1.0
+        right = region.width
+        if prefs.system.use_region_overlap:
+            for r in context.area.regions:
+                if r.type == 'UI' and r.width > 1 and r.alignment == 'RIGHT':
+                    right -= r.width
+        fid = 0
+        fs = 11 * s
+        blf.size(fid, fs)
+        title = "Pressure (Cp)"
+        top_w, bot_w = "high pressure", "suction"
+        pa = None
+        if speed:
+            q = 0.5 * lbm.RHO_AIR * (float(speed) / 3.6) ** 2
+            pa = "Cp 1 = %d Pa at %d km/h" % (round(q), round(float(speed)))
+        ticks = _bar_ticks(lo, hi)
+        labels = [("%+.2f" % t).rstrip('0').rstrip('.') if abs(t) > 1e-9 else "0" for t in ticks]
+        labels = [l.replace('-', '−') for l in labels]
+        pad, bar_w, gap = 8 * s, 16 * s, 6 * s
+        lab_w = max(blf.dimensions(fid, l)[0] for l in labels) if labels else 0
+        text_w = max(blf.dimensions(fid, t)[0] for t in [title, top_w, bot_w, "no reading"] + ([pa] if pa else []))
+        block_w = max(bar_w + gap + lab_w, text_w) + 2 * pad
+        line = fs * 1.45
+        bar_h = max(120 * s, min(260 * s, region.height * 0.42))
+        n_lines_below = 2 + (1 if pa else 0)  # "suction", "no reading", Pa
+        block_h = pad + line * 2 + bar_h + line * n_lines_below + pad  # title + "high pressure" above the bar
+        x0 = right - block_w - 14 * s
+        y0 = 40 * s
+        if x0 < 10 or region.height < block_h + 50 * s:
+            return
+
+        uni = gpu.shader.from_builtin('UNIFORM_COLOR')
+        smooth = gpu.shader.from_builtin('SMOOTH_COLOR')
+
+        def rect(x, y, w, h, col):
+            b = batch_for_shader(uni, 'TRIS', {"pos": [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]},
+                                 indices=[(0, 1, 2), (0, 2, 3)])
+            uni.uniform_float("color", col)
+            b.draw(uni)
+
+        gpu.state.blend_set('ALPHA')
+        rect(x0, y0, block_w, block_h, (0.08, 0.08, 0.08, 0.62))
+        # text rows from the bottom up
+        y = y0 + pad
+        bx = x0 + pad
+        rows_below = []
+        if pa:
+            rows_below.append(pa)
+        rows_below += ["no reading", bot_w]
+        text_pos = []
+        for t in rows_below:
+            text_pos.append((t, y))
+            y += line
+        sw_y = text_pos[-2][1] if len(text_pos) >= 2 else y0 + pad  # grey swatch beside "no reading"
+        by0 = y + 2 * s
+        by1 = by0 + bar_h
+        # the gradient (fields.RAIN holds sRGB values, as the overlay is drawn in display space)
+        n = 64
+        vals = np.linspace(0.0, 1.0, n + 1)
+        cols = fields.ramp(vals)
+        pos, col, idx = [], [], []
+        for i in range(n + 1):
+            yy = by0 + bar_h * vals[i]
+            c = tuple(cols[i]) + (1.0,)
+            pos += [(bx, yy), (bx + bar_w, yy)]
+            col += [c, c]
+        for i in range(n):
+            a = 2 * i
+            idx += [(a, a + 1, a + 3), (a, a + 3, a + 2)]
+        batch_for_shader(smooth, 'TRIS', {"pos": pos, "color": col}, indices=idx).draw(smooth)
+        frame = (0.9, 0.9, 0.9, 0.8)
+        for (fx, fy, fw, fh) in ((bx - 1, by0 - 1, bar_w + 2, 1), (bx - 1, by1, bar_w + 2, 1),
+                                 (bx - 1, by0, 1, bar_h), (bx + bar_w, by0, 1, bar_h)):
+            rect(fx, fy, fw, fh, frame)
+        # ticks
+        blf.color(fid, 0.95, 0.95, 0.95, 1.0)
+        blf.enable(fid, blf.SHADOW)
+        blf.shadow(fid, 3, 0.0, 0.0, 0.0, 0.8)
+        blf.shadow_offset(fid, 1, -1)
+        th = blf.dimensions(fid, "0")[1]
+        for t, l in zip(ticks, labels):
+            yy = by0 + bar_h * (t - lo) / (hi - lo)
+            rect(bx + bar_w, yy - 0.5 * s, 4 * s, max(1.0, s), frame)
+            blf.position(fid, bx + bar_w + gap, yy - th / 2, 0)
+            blf.draw(fid, l)
+        # grey swatch for "no reading"
+        rect(bx, sw_y - 1 * s, bar_w, th + 2 * s, (0.35 ** (1 / 2.2),) * 3 + (1.0,))
+        for t, yy in text_pos:
+            dx = bar_w + gap if t == "no reading" else 0
+            blf.position(fid, bx + dx, yy, 0)
+            blf.draw(fid, t)
+        yy = by1 + 6 * s
+        blf.position(fid, bx, yy, 0)
+        blf.draw(fid, top_w)
+        blf.size(fid, fs * 1.1)
+        blf.position(fid, bx, yy + line, 0)
+        blf.draw(fid, title)
+        blf.disable(fid, blf.SHADOW)
+        gpu.state.blend_set('NONE')
+
+    def _apply_pressure_material(st, objs, speed=None):
         """Put the pressure material on the measured objects through object-level material slots: the meshes'
         own materials are not touched, and the previous slot setup is stored on the object for restoring."""
         mat = _material(PRESSURE_MAT, _build_pressure_material)
+        if speed:
+            mat['speed_kmh'] = float(speed)  # for the colour bar's Pa scale
         _update_cp_range(st)
         n = 0
         for obj in objs:
@@ -1285,7 +1448,7 @@ if bpy is not None:
             objs = [o for o in objs if o is not None and o.type == 'MESH']
             attempt("pressure", _paint_pressure, fld, solid, meta, objs, LAST.get('cp'))
             if st.pressure_material:
-                attempt("pressure material", _apply_pressure_material, st, objs)
+                attempt("pressure material", _apply_pressure_material, st, objs, meta.get('speed'))
         if errors:
             raise RuntimeError("; ".join(errors))
         if st.make_pressure:
@@ -1793,7 +1956,7 @@ if bpy is not None:
             row = sub.row(align=True)
             row.operator("slipstream.pressure_view", text="Pressure", icon='SHADING_RENDERED').mode = 'PRESSURE'
             row.operator("slipstream.pressure_view", text="Original Materials", icon='MATERIAL').mode = 'ORIGINAL'
-            sub.label(text="red = high pressure · blue = suction · grey = none")
+            sub.prop(st, "show_colorbar")
             L.prop(st, "make_slice")
             sub = L.column(align=True)
             sub.active = st.make_slice
@@ -1842,11 +2005,17 @@ if bpy is not None:
             bpy.utils.register_class(c)
         bpy.types.Scene.slipstream = PointerProperty(type=SlipstreamSettings)
         bpy.app.handlers.load_pre.append(_on_load)
+        BAR_HANDLE.append(bpy.types.SpaceView3D.draw_handler_add(_draw_colorbar, (), 'WINDOW', 'POST_PIXEL'))
 
     def unregister():
         _abort_run(kill=True)
         if bpy.app.timers.is_registered(_poll_timer):
             bpy.app.timers.unregister(_poll_timer)
+        while BAR_HANDLE:
+            try:
+                bpy.types.SpaceView3D.draw_handler_remove(BAR_HANDLE.pop(), 'WINDOW')
+            except Exception:
+                pass
         if _on_load in bpy.app.handlers.load_pre:
             bpy.app.handlers.load_pre.remove(_on_load)
         del bpy.types.Scene.slipstream

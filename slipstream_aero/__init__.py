@@ -317,6 +317,9 @@ if bpy is not None:
         grid_info: StringProperty(default="")
         case_dir: StringProperty(default="")
         result_file: StringProperty(default="")
+        show_planes: BoolProperty(name="Planes", default=True,
+                                  description="Show or hide all planes added by clicking on the model (viewport and render)",
+                                  update=lambda self, ctx: _update_planes_visibility(self))
 
     # ------------------------------------------------------------------ geometry gathering
     def _rotation(st):
@@ -1440,6 +1443,8 @@ if bpy is not None:
         if name is None:
             letter, pos = _plane_label(meta, axis, k)
             name = _oname(scene, "%s %s %+.2f m" % (PLANE_PREFIX, letter, pos))
+        old = bpy.data.objects.get(name)
+        hidden = (old.hide_viewport, old.hide_render) if old is not None else None
         me = bpy.data.meshes.new(name)
         me.vertices.add(rows * cols)
         me.vertices.foreach_set('co', V.reshape(-1, 3).astype(np.float32).ravel())
@@ -1458,7 +1463,19 @@ if bpy is not None:
         obj.matrix_world = _grid_to_world(meta)
         me.materials.append(_material("Slipstream Slice", _build_attr_material))
         obj['bird_plane'] = json.dumps(dict(axis=axis, k=k, mode=mode, case=meta.get('case', '')))
+        st = getattr(scene, 'slipstream', None)
+        if hidden is not None:
+            obj.hide_viewport, obj.hide_render = hidden
+        elif st is not None and not st.show_planes:
+            obj.hide_viewport = obj.hide_render = True
         return obj
+
+    def _update_planes_visibility(st):
+        for o in _plane_objects():
+            o.hide_viewport = o.hide_render = not st.show_planes
+
+    def _plane_short(name):
+        return name.split(' (')[0].replace(PLANE_PREFIX + ' ', '')
 
     def _plane_objects(scene=None, case=None):
         out = []
@@ -1924,6 +1941,20 @@ if bpy is not None:
             self.report({'INFO'}, "Removed %d plane%s" % (len(objs), '' if len(objs) == 1 else 's'))
             return {'FINISHED'}
 
+    class SLIPSTREAM_OT_remove_plane(bpy.types.Operator):
+        bl_idname = "slipstream.remove_plane"
+        bl_label = "Remove Plane"
+        bl_description = "Delete this plane"
+        bl_options = {'REGISTER', 'UNDO'}
+
+        name: StringProperty()
+
+        def execute(self, context):
+            if bpy.data.objects.get(self.name) is None:
+                return {'CANCELLED'}
+            _remove_object(self.name)
+            return {'FINISHED'}
+
     class SLIPSTREAM_OT_pressure_view(bpy.types.Operator):
         bl_idname = "slipstream.pressure_view"
         bl_label = "Pressure Colours"
@@ -2244,7 +2275,19 @@ if bpy is not None:
             row.operator("slipstream.add_plane", text="Y plane", icon='EYEDROPPER').axis = 'FRONT'
             row.operator("slipstream.add_plane", text="Z plane", icon='EYEDROPPER').axis = 'TOP'
             row.operator("slipstream.add_plane", text="X plane", icon='EYEDROPPER').axis = 'SIDE'
-            row.operator("slipstream.remove_planes", text="", icon='X')
+            row.operator("slipstream.remove_planes", text="", icon='TRASH')
+            planes = sorted(_plane_objects(), key=lambda o: o.name)
+            if planes:
+                col.prop(st, "show_planes", text="Planes (%d)" % len(planes))
+                box = col.box()
+                box.active = st.show_planes
+                lst = box.column(align=True)
+                for o in planes:
+                    r = lst.row(align=True)
+                    r.label(text=_plane_short(o.name), icon='MESH_PLANE')
+                    r.prop(o, "hide_viewport", text="", emboss=False)
+                    r.prop(o, "hide_render", text="", emboss=False)
+                    r.operator("slipstream.remove_plane", text="", icon='X', emboss=False).name = o.name
             L.prop(st, "show_tunnel")
             row = L.row(align=True)
             row.operator("slipstream.update_visuals", icon='FILE_REFRESH')
@@ -2279,7 +2322,7 @@ if bpy is not None:
         _abort_run(kill=True)
         LAST.clear()
 
-    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_add_plane, SLIPSTREAM_OT_remove_planes, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
+    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_add_plane, SLIPSTREAM_OT_remove_planes, SLIPSTREAM_OT_remove_plane, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
                SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)
 
     def register():

@@ -1,4 +1,4 @@
-# BIRD – virtual wind tunnel for Blender (v0.5.6)
+# BIRD – virtual wind tunnel for Blender (v0.5.7)
 
 Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
 the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
@@ -89,7 +89,8 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
      the model; every click adds a plane through that point: Y = cross-section across the flow, Z = horizontal,
      X = lengthwise (for a model whose nose points along Y). Esc or right-click ends picking. The planes show the
      region around the model, are coloured like the slice (*Show*: speed, pressure or swirl) and are rebuilt by
-     *Update Visuals*; the ✕ button removes them. The flow data of the last run is kept on disk
+     *Update Visuals*; the bin button removes them all. Below the buttons, **Planes** shows or hides all of them at once
+     (viewport and render), and the list has an eye, a camera and a ✕ for each plane (v0.5.7). The flow data of the last run is kept on disk
      (`%LOCALAPPDATA%\SlipstreamAero\results`), so planes can be added after reopening Blender too.
    * **Surface pressure** on your meshes: `Slipstream Cp` colour attribute and `slipstream_cp` float.
      With *Pressure Material* on (v0.5.2), the model also gets the **Slipstream Pressure** material, so the colours show

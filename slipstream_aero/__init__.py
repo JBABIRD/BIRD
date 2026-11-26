@@ -334,6 +334,47 @@ if bpy is not None:
         Rz = np.array([[math.cos(b), -math.sin(b), 0], [math.sin(b), math.cos(b), 0], [0, 0, 1]])
         return R, Ry @ Rz @ R
 
+    DIM_CACHE = {}
+
+    def _model_dims(context, st):
+        """Length along the flow, overall width (mirrors included) and height of the selected model, in metres.
+        Cached until the selection, the objects' placement, their vertex counts or the nose direction change."""
+        objs = _targets(context)
+        if not objs:
+            return None
+        unit = context.scene.unit_settings.scale_length or 1.0
+        key = (st.forward_axis, unit,
+               tuple((o.name, len(o.data.vertices), tuple(round(v, 5) for row in o.matrix_world for v in row))
+                     for o in sorted(objs, key=lambda o: o.name)))
+        if DIM_CACHE.get('key') == key:
+            return DIM_CACHE['dims']
+        R, _ = _rotation(st)  # the model's own axes (yaw and pitch of the tunnel left out)
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        dg = context.evaluated_depsgraph_get() if any(o.modifiers for o in objs) else None
+        for o in objs:
+            me, ev = o.data, None
+            if dg is not None and o.modifiers:
+                ev = o.evaluated_get(dg)
+                me = ev.to_mesh()
+            try:
+                n = len(me.vertices)
+                if n == 0:
+                    continue
+                co = np.empty(n * 3, dtype=np.float64)
+                me.vertices.foreach_get('co', co)
+            finally:
+                if ev is not None:
+                    ev.to_mesh_clear()
+            mw = np.array(o.matrix_world)
+            P = (co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]) @ R.T
+            lo, hi = np.minimum(lo, P.min(0)), np.maximum(hi, P.max(0))
+        if not np.all(np.isfinite(lo)):
+            return None
+        ext = (hi - lo) * unit
+        dims = (float(ext[0]), float(ext[2]), float(ext[1]))  # length, width, height
+        DIM_CACHE['key'], DIM_CACHE['dims'] = key, dims
+        return dims
+
     def _object_triangles(obj, depsgraph):
         ev = obj.evaluated_get(depsgraph)
         me = ev.to_mesh()
@@ -2030,6 +2071,20 @@ if bpy is not None:
             col.prop(st, "forward_axis")
             col.prop(st, "speed", text="Air Speed km/h")
             col.prop(st, "real_length")
+            dims = _model_dims(context, st)
+            if dims:
+                lm, wm, hm = dims
+                info = L.column(align=True)
+                info.scale_y = 0.8
+                info.label(text="Measured: L %.2f · W %.2f · H %.2f m" % (lm, wm, hm), icon='DRIVER_DISTANCE')
+                if st.real_length <= 0:
+                    info.label(text="Real Length 0: the measured %.2f m is used" % lm)
+                else:
+                    unit = context.scene.unit_settings.scale_length or 1.0
+                    f = st.real_length * unit / lm if lm > 0 else 1.0
+                    if abs(f - 1.0) > 0.005:
+                        info.label(text="Scaled \u00d7%.3f to the Real Length" % f, icon='INFO')
+                info.label(text="(width includes mirrors)")
             L.separator()
             col = L.column(align=True)
             if fx:

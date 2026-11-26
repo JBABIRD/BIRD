@@ -1,4 +1,4 @@
-# BIRD – virtual wind tunnel for Blender (v0.5.7)
+# BIRD – virtual wind tunnel for Blender (v0.5.8)
 
 Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
 the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
@@ -79,6 +79,8 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
 2. Sidebar (N) > **BIRD**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
+   Under *Real Length* the panel shows the model's measured length (along the flow), width (mirrors included) and
+   height (v0.5.8). With *Real Length* 0 the measured length is used; enter the real length to scale the model.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
 4. Results go into a **Slipstream (model name)** collection, one per tested model, so several cars can sit in one
    scene. The *Compare Runs* panel lists every finished run (model, quality, calibrated and raw Cd):

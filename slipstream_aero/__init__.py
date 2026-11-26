@@ -316,6 +316,7 @@ if bpy is not None:
         drift: FloatProperty(default=0.0)
         grid_info: StringProperty(default="")
         case_dir: StringProperty(default="")
+        result_file: StringProperty(default="")
 
     # ------------------------------------------------------------------ geometry gathering
     def _rotation(st):
@@ -839,6 +840,11 @@ if bpy is not None:
                 _publish_numbers(st, info.get('result'), LAST['meta'])
                 _record_history(st, LAST['meta'], fin)
                 try:
+                    _save_last(st)
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+                try:
                     build_outputs(sc, st)
                 except Exception as e:
                     import traceback
@@ -1358,6 +1364,168 @@ if bpy is not None:
         me.materials.append(_material("Slipstream Slice", _build_attr_material))
         return obj
 
+    # ------------------------------------------------------------------ extra planes picked on the model
+    PLANE_AXES = {'FRONT': 0, 'TOP': 1, 'SIDE': 2}  # grid axis normal to the plane (grid: x along the flow, y up)
+    PLANE_PREFIX = "Slipstream Plane"
+
+    def _value_colours(vals, mode):
+        if mode == 'SPEED':
+            return fields.ramp((vals / 1.6).ravel())
+        if mode == 'PRESSURE':
+            return fields.ramp(((vals + 1.5) / 2.5).ravel())
+        return fields.ramp((0.5 + vals * 2.4).ravel(), fields.SWIRL)
+
+    def _plane_window(meta, axis):
+        """Index ranges (x0, x1, y0, y1, z0, z1) of the region around the model that a plane shows."""
+        W, H, D = meta['dims']
+        b = meta.get('box')
+        if not b:
+            return 0, W, 0, H, 0, D
+        L, Wd, Hh = b['xmax'] - b['xmin'], b['zmax'] - b['zmin'], b['ymax'] - b['ymin']
+        x0, x1 = int(b['xmin'] - 0.5 * L), int(b['xmax'] + 1.5 * L)
+        z0, z1 = int(b['zmin'] - 0.7 * Wd), int(b['zmax'] + 0.7 * Wd)
+        y0, y1 = 0, int(b['ymax'] + (0.9 if axis == 'SIDE' else 0.7) * Hh)
+        return max(0, x0), min(W, x1), y0, min(H, max(y1, 2)), max(0, z0), min(D, z1)
+
+    def _plane_values(fld, solid, meta, axis, k, mode):
+        """Values on a plane through grid layer k. Returns (vals (rows, cols), vertex grid coords (rows, cols, 3))."""
+        x0, x1, y0, y1, z0, z1 = _plane_window(meta, axis)
+        u0 = meta['u0']
+        if axis == 'FRONT':    # x = k: rows z, cols y
+            F, S = fld[z0:z1, y0:y1, k], solid[z0:z1, y0:y1, k]
+            R, C = np.meshgrid(np.arange(z0, z1), np.arange(y0, y1), indexing='ij')
+            V = np.stack([np.full(R.shape, k, float), C, R], axis=-1)
+            curl = lambda F: np.gradient(F[..., 2], axis=1) - np.gradient(F[..., 1], axis=0)
+        elif axis == 'TOP':    # y = k: rows z, cols x
+            F, S = fld[z0:z1, k, x0:x1], solid[z0:z1, k, x0:x1]
+            R, C = np.meshgrid(np.arange(z0, z1), np.arange(x0, x1), indexing='ij')
+            V = np.stack([C, np.full(R.shape, k, float), R], axis=-1)
+            curl = lambda F: np.gradient(F[..., 0], axis=0) - np.gradient(F[..., 2], axis=1)
+        else:                  # z = k: rows y, cols x
+            F, S = fld[k, y0:y1, x0:x1], solid[k, y0:y1, x0:x1]
+            R, C = np.meshgrid(np.arange(y0, y1), np.arange(x0, x1), indexing='ij')
+            V = np.stack([C, R, np.full(R.shape, k, float)], axis=-1)
+            curl = lambda F: np.gradient(F[..., 1], axis=1) - np.gradient(F[..., 0], axis=0)
+        F = np.asarray(F, dtype=np.float32)
+        if mode == 'SPEED':
+            vals = np.linalg.norm(F[..., :3], axis=-1) / u0
+        elif mode == 'PRESSURE':
+            vals = (F[..., 3] - 1.0) / 3.0 / (0.5 * u0 * u0)
+        else:
+            vals = curl(F) / u0
+        vals = fields.fill_solid_2d(vals, S)
+        return vals, V + 0.5
+
+    def _plane_label(meta, axis, k):
+        """World axis letter of the plane normal and the plane's world coordinate along it."""
+        Minv = np.linalg.inv(meta['M'])
+        g = PLANE_AXES[axis]
+        n = Minv[:3, g]
+        i = int(np.argmax(np.abs(n)))
+        p = np.array([0.0, 0.0, 0.0, 1.0])
+        p[g] = k + 0.5
+        return "XYZ"[i], float((Minv @ p)[i])
+
+    def _build_plane(scene, fld, solid, meta, axis, k, mode, name=None):
+        W, H, D = meta['dims']
+        k = int(min(max(k, 0), (W, H, D)[PLANE_AXES[axis]] - 1))
+        vals, V = _plane_values(fld, solid, meta, axis, k, mode)
+        rows, cols = vals.shape
+        if rows < 2 or cols < 2:
+            return None
+        col = _value_colours(vals, mode)
+        idx = np.arange(rows * cols).reshape(rows, cols)
+        a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
+        Fc = np.stack([a.ravel(), b.ravel(), c.ravel(), d.ravel()], axis=1)
+        if name is None:
+            letter, pos = _plane_label(meta, axis, k)
+            name = _oname(scene, "%s %s %+.2f m" % (PLANE_PREFIX, letter, pos))
+        me = bpy.data.meshes.new(name)
+        me.vertices.add(rows * cols)
+        me.vertices.foreach_set('co', V.reshape(-1, 3).astype(np.float32).ravel())
+        me.loops.add(Fc.size)
+        me.loops.foreach_set('vertex_index', Fc.astype(np.int32).ravel())
+        me.polygons.add(len(Fc))
+        me.polygons.foreach_set('loop_start', (np.arange(len(Fc)) * 4).astype(np.int32))
+        me.update()
+        lin = fields.srgb_to_linear(col)
+        ca = me.color_attributes.new('Slipstream', 'FLOAT_COLOR', 'POINT')
+        ca.data.foreach_set('color', np.concatenate([lin, np.ones((len(lin), 1))], axis=1).astype(np.float32).ravel())
+        va = me.attributes.new('slipstream_value', 'FLOAT', 'POINT')
+        va.data.foreach_set('value', np.nan_to_num(vals.ravel()).astype(np.float32))
+        me.color_attributes.active_color = ca
+        obj = _replace_object(scene, name, me)
+        obj.matrix_world = _grid_to_world(meta)
+        me.materials.append(_material("Slipstream Slice", _build_attr_material))
+        obj['bird_plane'] = json.dumps(dict(axis=axis, k=k, mode=mode, case=meta.get('case', '')))
+        return obj
+
+    def _plane_objects(scene=None, case=None):
+        out = []
+        for o in bpy.data.objects:
+            raw = o.get('bird_plane')
+            if not raw:
+                continue
+            if case is not None:
+                try:
+                    if json.loads(raw).get('case', '') != case:
+                        continue
+                except ValueError:
+                    continue
+            out.append(o)
+        return out
+
+    def _rebuild_planes(scene, st, fld, solid, meta):
+        for o in _plane_objects(case=meta.get('case', '')):
+            d = json.loads(o['bird_plane'])
+            _build_plane(scene, fld, solid, meta, d['axis'], d['k'], st.slice_mode, name=o.name)
+
+    # ------------------------------------------------------------------ keeping the last result on disk
+    META_KEEP = ('M', 'R_full', 'dims', 'box', 'u0', 'speed', 'case', 'm_per_cell', 'frontal', 'counts', 'cal',
+                 'cells_along', 'cross_cells')
+
+    def _result_path(case):
+        base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.local', 'share')
+        safe = "".join(ch if ch.isalnum() or ch in "-_. " else "_" for ch in (case or 'model')).strip() or 'model'
+        return os.path.join(base, 'SlipstreamAero', 'results', safe + '.pkl')
+
+    def _save_last(st):
+        """Keep the flow field of the last run on disk, so planes and visuals can be rebuilt after a restart."""
+        import pickle
+        if not LAST or LAST.get('field') is None:
+            return
+        meta = LAST['meta']
+        path = _result_path(meta.get('case', ''))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        keep = {k: meta[k] for k in META_KEEP if k in meta}
+        data = dict(version=1, field=np.asarray(LAST['field'], dtype=np.float16),
+                    solid=np.asarray(LAST['solid'], dtype=bool), meta=keep,
+                    targets=list(LAST.get('targets', [])), cp={k: np.asarray(v, dtype=np.float32)
+                                                               for k, v in (LAST.get('cp') or {}).items()})
+        tmp = path + '.tmp'
+        with open(tmp, 'wb') as f:
+            pickle.dump(data, f, protocol=4)
+        os.replace(tmp, path)
+        st.result_file = path
+
+    def _ensure_last(st):
+        """LAST from memory, or loaded from the file the last run of this scene left on disk."""
+        import pickle
+        if LAST:
+            return True
+        path = st.result_file
+        if not path or not os.path.exists(path):
+            return False
+        try:
+            with open(path, 'rb') as f:
+                data = pickle.load(f)
+        except Exception:
+            return False
+        LAST.clear()
+        LAST.update(field=data['field'].astype(np.float32), solid=data['solid'], meta=data['meta'],
+                    targets=data.get('targets', []), cp=data.get('cp') or {})
+        return True
+
     def _paint_pressure(fld, solid, meta, objs, measured=None):
         M = meta['M']
         Rg = meta['R_full']
@@ -1443,6 +1611,8 @@ if bpy is not None:
             attempt("slice", _build_slice, scene, st, fld, solid, meta)
         elif fld is not None:
             _remove_object(_oname(scene, "Slipstream Slice"))
+        if fld is not None:
+            attempt("planes", _rebuild_planes, scene, st, fld, solid, meta)
         if st.make_pressure:
             objs = [bpy.data.objects.get(n) for n in LAST.get('targets', [])]
             objs = [o for o in objs if o is not None and o.type == 'MESH']
@@ -1631,9 +1801,13 @@ if bpy is not None:
 
         @classmethod
         def poll(cls, context):
-            return bool(LAST) and not RUN
+            st = context.scene.slipstream
+            return not RUN and (bool(LAST) or bool(st.result_file and os.path.exists(st.result_file)))
 
         def execute(self, context):
+            if not _ensure_last(context.scene.slipstream):
+                self.report({'WARNING'}, "The flow data of the last run is not available: run the simulation again")
+                return {'CANCELLED'}
             build_outputs(context.scene, context.scene.slipstream)
             return {'FINISHED'}
 
@@ -1646,7 +1820,108 @@ if bpy is not None:
         def execute(self, context):
             for n in [_oname(context.scene, b) for b in OUTPUT_NAMES] + list(OUTPUT_NAMES):
                 _remove_object(n)
+            for o in _plane_objects():
+                _remove_object(o.name)
             _restore_materials()
+            return {'FINISHED'}
+
+    class SLIPSTREAM_OT_add_plane(bpy.types.Operator):
+        bl_idname = "slipstream.add_plane"
+        bl_label = "Add Plane"
+        bl_description = ("Click on the model to add a flow plane through that point. Keep clicking to add more; "
+                          "Esc or right-click to finish. Colours follow 'Show' (speed, pressure or swirl)")
+        bl_options = {'REGISTER', 'UNDO'}
+
+        axis: EnumProperty(name="Plane", items=[
+            ('FRONT', "Cross-section", "Plane across the flow (a Y plane when the nose points along Y)"),
+            ('TOP', "Horizontal", "Horizontal plane (Z)"),
+            ('SIDE', "Lengthwise", "Vertical plane along the flow (an X plane when the nose points along Y)")])
+
+        @classmethod
+        def poll(cls, context):
+            st = context.scene.slipstream
+            return not RUN and (bool(LAST) or bool(st.result_file and os.path.exists(st.result_file)))
+
+        def invoke(self, context, event):
+            st = context.scene.slipstream
+            if not _ensure_last(st) or LAST.get('field') is None:
+                self.report({'WARNING'}, "No flow data from the last run: run the simulation first")
+                return {'CANCELLED'}
+            self.added = []
+            context.window.cursor_modal_set('EYEDROPPER')
+            context.workspace.status_text_set("BIRD: click on the model to add a %s plane  ·  Esc / right-click: done"
+                                              % dict(FRONT="cross-section (Y)", TOP="horizontal (Z)",
+                                                     SIDE="lengthwise (X)")[self.axis])
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
+
+        def _finish(self, context):
+            context.window.cursor_modal_restore()
+            context.workspace.status_text_set(None)
+            if self.added:
+                self.report({'INFO'}, "Added: " + ", ".join(self.added))
+                return {'FINISHED'}
+            return {'CANCELLED'}
+
+        def _pick(self, context, event):
+            from bpy_extras import view3d_utils
+            for area in context.window.screen.areas:
+                if area.type != 'VIEW_3D':
+                    continue
+                for region in area.regions:
+                    if region.type != 'WINDOW':
+                        continue
+                    if not (region.x <= event.mouse_x < region.x + region.width and
+                            region.y <= event.mouse_y < region.y + region.height):
+                        continue
+                    rv3d = area.spaces.active.region_3d
+                    co = (event.mouse_x - region.x, event.mouse_y - region.y)
+                    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, co)
+                    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, co)
+                    dg = context.evaluated_depsgraph_get()
+                    for _ in range(16):  # look through the add-on's own objects (planes, streamlines, tunnel)
+                        hit, loc, nrm, idx, obj, mw = context.scene.ray_cast(dg, origin, direction)
+                        if not hit:
+                            return None, True
+                        if not _is_output(obj):
+                            return loc, True
+                        origin = loc + direction * 1e-3
+                    return None, True
+            return None, False
+
+        def modal(self, context, event):
+            if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
+                return self._finish(context)
+            if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+                loc, inside = self._pick(context, event)
+                if not inside:
+                    return {'PASS_THROUGH'}
+                if loc is None:
+                    self.report({'WARNING'}, "Nothing hit: click on the model")
+                    return {'RUNNING_MODAL'}
+                meta = LAST['meta']
+                g = meta['M'] @ np.array([loc.x, loc.y, loc.z, 1.0])
+                k = int(np.floor(g[PLANE_AXES[self.axis]]))
+                obj = _build_plane(context.scene, LAST['field'], LAST['solid'], meta, self.axis, k,
+                                   context.scene.slipstream.slice_mode)
+                if obj is not None:
+                    self.added.append(obj.name.split(' (')[0].replace(PLANE_PREFIX + ' ', ''))
+                    for o in context.selected_objects:
+                        o.select_set(False)
+                return {'RUNNING_MODAL'}
+            return {'PASS_THROUGH'}
+
+    class SLIPSTREAM_OT_remove_planes(bpy.types.Operator):
+        bl_idname = "slipstream.remove_planes"
+        bl_label = "Remove Planes"
+        bl_description = "Delete the planes added by clicking on the model (the main slice stays)"
+        bl_options = {'REGISTER', 'UNDO'}
+
+        def execute(self, context):
+            objs = _plane_objects()
+            for o in objs:
+                _remove_object(o.name)
+            self.report({'INFO'}, "Removed %d plane%s" % (len(objs), '' if len(objs) == 1 else 's'))
             return {'FINISHED'}
 
     class SLIPSTREAM_OT_pressure_view(bpy.types.Operator):
@@ -1963,6 +2238,13 @@ if bpy is not None:
             sub.row().prop(st, "slice_axis", expand=True)
             sub.prop(st, "slice_mode")
             sub.prop(st, "slice_pos", slider=True)
+            col = L.column(align=True)
+            col.label(text="Add planes by clicking on the model:")
+            row = col.row(align=True)
+            row.operator("slipstream.add_plane", text="Y plane", icon='EYEDROPPER').axis = 'FRONT'
+            row.operator("slipstream.add_plane", text="Z plane", icon='EYEDROPPER').axis = 'TOP'
+            row.operator("slipstream.add_plane", text="X plane", icon='EYEDROPPER').axis = 'SIDE'
+            row.operator("slipstream.remove_planes", text="", icon='X')
             L.prop(st, "show_tunnel")
             row = L.row(align=True)
             row.operator("slipstream.update_visuals", icon='FILE_REFRESH')
@@ -1997,7 +2279,7 @@ if bpy is not None:
         _abort_run(kill=True)
         LAST.clear()
 
-    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
+    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_add_plane, SLIPSTREAM_OT_remove_planes, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
                SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)
 
     def register():

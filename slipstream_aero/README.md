@@ -1,4 +1,4 @@
-# Slipstream Aero for Blender (v0.5.1)
+# Slipstream Aero for Blender (v0.5.2)
 
 A virtual wind tunnel inside Blender with three engines:
 
@@ -82,6 +82,10 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
    * **Slice plane**: speed, pressure or swirl. Move it, then *Update Visuals*. It runs right up to the body: cells
      inside the model take the colour of the nearest air, and the model hides them.
    * **Surface pressure** on your meshes: `Slipstream Cp` colour attribute and `slipstream_cp` float.
+     With *Pressure Material* on (v0.5.2), the model also gets the **Slipstream Pressure** material, so the colours show
+     in Material Preview and in renders (red = high pressure, blue = suction, grey = no reading). It is put on through
+     object-level material slots, so your own materials stay untouched: **Original Materials** (or Clear Results)
+     brings them back. *Cp min / Cp max* set the colour range.
      With FluidX3D it is measured at every vertex at full grid resolution.
    * **Numbers**: Cd, Cl, Cs ± averaging uncertainty, frontal area, drag force and power, lift, and how settled the run is.
      Open *What do these numbers mean?* at the bottom of the Results panel for a one-line explanation of each value

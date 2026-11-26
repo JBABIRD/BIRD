@@ -32,6 +32,7 @@ if bpy is not None:
     from mathutils import Matrix
     from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty)
 
+    import json
     import os
     import subprocess
     from . import lbm, voxel, fields, fx_backend, of_backend
@@ -254,6 +255,16 @@ if bpy is not None:
         line_radius: FloatProperty(name="Tube Radius", default=0.12, min=0.0, max=2.0,
                                    description="Streamline tube radius in grid cells (0 = edges only)")
         make_pressure: BoolProperty(name="Surface Pressure", default=True)
+        pressure_material: BoolProperty(
+            name="Pressure Material", default=True,
+            description="After a run, show the pressure colours on the model as a material (Material Preview and "
+                        "renders). Your own materials are kept and come back with 'Original Materials'")
+        cp_min: FloatProperty(name="Cp min", default=-1.5, soft_min=-3.0, soft_max=0.0, precision=2,
+                              description="Pressure coefficient shown as deep blue (suction)",
+                              update=lambda self, ctx: _update_cp_range(self))
+        cp_max: FloatProperty(name="Cp max", default=1.0, soft_min=0.0, soft_max=1.5, precision=2,
+                              description="Pressure coefficient shown as red (stagnation: Cp = 1 at the nose)",
+                              update=lambda self, ctx: _update_cp_range(self))
         make_slice: BoolProperty(name="Slice Plane", default=True)
         slice_axis: EnumProperty(name="Slice", items=[('SIDE', "Side", "Vertical plane along the flow"),
                                                       ('TOP', "Top", "Horizontal plane")], default='SIDE')
@@ -907,6 +918,115 @@ if bpy is not None:
         nt.links.new(em.outputs['Emission'], out.inputs['Surface'])
         mat.use_backface_culling = False
 
+    PRESSURE_MAT = "Slipstream Pressure"
+
+    def _build_pressure_material(mat):
+        """Cp per vertex (attribute 'slipstream_cp') -> the blue..red ramp of the legend; no reading -> grey.
+        A shaded Principled surface with some emission, so the colours stay readable in any lighting."""
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new('ShaderNodeOutputMaterial'); out.location = (900, 0)
+        bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled'); bsdf.location = (550, 0)
+        bsdf.inputs['Roughness'].default_value = 0.45
+        bsdf.inputs['Emission Strength'].default_value = 0.35
+        cp = nt.nodes.new('ShaderNodeAttribute'); cp.location = (-650, 80)
+        cp.attribute_type = 'GEOMETRY'; cp.attribute_name = 'slipstream_cp'; cp.label = "Cp"
+        ok = nt.nodes.new('ShaderNodeAttribute'); ok.location = (-650, -220)
+        ok.attribute_type = 'GEOMETRY'; ok.attribute_name = 'slipstream_cp_valid'; ok.label = "Cp measured"
+        mr = nt.nodes.new('ShaderNodeMapRange'); mr.location = (-400, 80)
+        mr.name = mr.label = "Cp Range"
+        mr.clamp = True
+        cr = nt.nodes.new('ShaderNodeValToRGB'); cr.location = (-180, 80)
+        _set_ramp(cr.color_ramp, fields.RAIN)
+        mix = nt.nodes.new('ShaderNodeMix'); mix.location = (200, 0)
+        mix.data_type = 'RGBA'
+        a = next(i for i in mix.inputs if i.identifier == 'A_Color')
+        b = next(i for i in mix.inputs if i.identifier == 'B_Color')
+        a.default_value = (0.35, 0.35, 0.35, 1.0)
+        res = next(o for o in mix.outputs if o.identifier == 'Result_Color')
+        nt.links.new(cp.outputs['Fac'], mr.inputs['Value'])
+        nt.links.new(mr.outputs['Result'], cr.inputs['Fac'])
+        nt.links.new(ok.outputs['Fac'], mix.inputs['Factor'])
+        nt.links.new(cr.outputs['Color'], b)
+        nt.links.new(res, bsdf.inputs['Base Color'])
+        nt.links.new(res, bsdf.inputs['Emission Color'])
+        nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
+
+    def _update_cp_range(st):
+        mat = bpy.data.materials.get(PRESSURE_MAT)
+        node = mat.node_tree.nodes.get("Cp Range") if mat and mat.node_tree else None
+        if node is not None:
+            node.inputs['From Min'].default_value = st.cp_min
+            node.inputs['From Max'].default_value = max(st.cp_max, st.cp_min + 0.01)
+
+    def _apply_pressure_material(st, objs):
+        """Put the pressure material on the measured objects through object-level material slots: the meshes'
+        own materials are not touched, and the previous slot setup is stored on the object for restoring."""
+        mat = _material(PRESSURE_MAT, _build_pressure_material)
+        _update_cp_range(st)
+        n = 0
+        for obj in objs:
+            if obj is None or obj.type != 'MESH' or 'slipstream_cp' not in obj.data.attributes:
+                continue
+            me = obj.data
+            if 'slipstream_cp_valid' not in me.attributes:  # painted by an older version: grey colour = no reading
+                nv = len(me.vertices)
+                ok = np.ones(nv, dtype=np.float32)
+                ca = me.color_attributes.get('Slipstream Cp')
+                if ca is not None and ca.domain == 'POINT' and len(ca.data) == nv:
+                    c = np.empty(nv * 4, dtype=np.float32)
+                    ca.data.foreach_get('color', c)
+                    c = c.reshape(-1, 4)[:, :3]
+                    ok[np.all(np.abs(c - 0.35) < 1e-4, axis=1)] = 0.0
+                me.attributes.new('slipstream_cp_valid', 'FLOAT', 'POINT').data.foreach_set('value', ok)
+            if 'slipstream_materials' not in obj:
+                saved = [[sl.link, sl.material.name if (sl.link == 'OBJECT' and sl.material) else '']
+                         for sl in obj.material_slots]
+                added = 0
+                if not obj.material_slots:
+                    obj.data.materials.append(None)
+                    added = 1
+                obj['slipstream_materials'] = json.dumps(dict(slots=saved, added=added))
+            for sl in obj.material_slots:
+                sl.link = 'OBJECT'
+                sl.material = mat
+            n += 1
+        return n
+
+    def _restore_materials(objs=None):
+        """Undo _apply_pressure_material (all objects that carry the stored slot setup by default)."""
+        if objs is None:
+            objs = [o for o in bpy.data.objects if 'slipstream_materials' in o]
+        n = 0
+        for obj in objs:
+            raw = obj.get('slipstream_materials') if obj is not None else None
+            if not raw:
+                continue
+            d = json.loads(raw)
+            slots = list(obj.material_slots)
+            for sl, (link, name) in zip(slots, d.get('slots', [])):
+                sl.link = 'OBJECT'
+                sl.material = bpy.data.materials.get(name) if name else None
+                sl.link = link
+            if d.get('added') and slots:
+                sl = obj.material_slots[len(obj.material_slots) - 1]
+                sl.link = 'OBJECT'
+                sl.material = None
+                sl.link = 'DATA'
+                obj.data.materials.pop(index=len(obj.data.materials) - 1)
+            del obj['slipstream_materials']
+            n += 1
+        return n
+
+    def _pressure_objects(scene):
+        """Objects with measured Cp: the last run's targets, else every mesh in the scene that carries Cp."""
+        names = LAST.get('targets', []) if LAST else []
+        objs = [bpy.data.objects.get(n) for n in names]
+        objs = [o for o in objs if o is not None and o.type == 'MESH' and 'slipstream_cp' in o.data.attributes]
+        if not objs:
+            objs = [o for o in scene.objects if o.type == 'MESH' and 'slipstream_cp' in o.data.attributes]
+        return objs
+
     def _set_ramp(ramp, stops):
         el = ramp.elements
         while len(el) > 1:
@@ -1125,6 +1245,10 @@ if bpy is not None:
             me.attributes.remove(me.attributes['slipstream_cp'])
         a = me.attributes.new('slipstream_cp', 'FLOAT', 'POINT')
         a.data.foreach_set('value', np.nan_to_num(cp).astype(np.float32))
+        if 'slipstream_cp_valid' in me.attributes:
+            me.attributes.remove(me.attributes['slipstream_cp_valid'])
+        v = me.attributes.new('slipstream_cp_valid', 'FLOAT', 'POINT')
+        v.data.foreach_set('value', (~bad).astype(np.float32))
         me.update()
 
     def build_outputs(scene, st):
@@ -1158,8 +1282,10 @@ if bpy is not None:
             _remove_object(_oname(scene, "Slipstream Slice"))
         if st.make_pressure:
             objs = [bpy.data.objects.get(n) for n in LAST.get('targets', [])]
-            attempt("pressure", _paint_pressure, fld, solid, meta,
-                    [o for o in objs if o is not None and o.type == 'MESH'], LAST.get('cp'))
+            objs = [o for o in objs if o is not None and o.type == 'MESH']
+            attempt("pressure", _paint_pressure, fld, solid, meta, objs, LAST.get('cp'))
+            if st.pressure_material:
+                attempt("pressure material", _apply_pressure_material, st, objs)
         if errors:
             raise RuntimeError("; ".join(errors))
         if st.make_pressure:
@@ -1351,11 +1477,40 @@ if bpy is not None:
     class SLIPSTREAM_OT_clear(bpy.types.Operator):
         bl_idname = "slipstream.clear"
         bl_label = "Clear Results"
-        bl_description = "Delete the Slipstream objects (surface colour attributes stay on the meshes)"
+        bl_description = ("Delete the Slipstream objects and give the models their own materials back (the surface "
+                          "pressure attributes stay on the meshes)")
 
         def execute(self, context):
             for n in [_oname(context.scene, b) for b in OUTPUT_NAMES] + list(OUTPUT_NAMES):
                 _remove_object(n)
+            _restore_materials()
+            return {'FINISHED'}
+
+    class SLIPSTREAM_OT_pressure_view(bpy.types.Operator):
+        bl_idname = "slipstream.pressure_view"
+        bl_label = "Pressure Colours"
+        bl_description = "Switch the measured models between the pressure material and their own materials"
+        bl_options = {'REGISTER', 'UNDO'}
+
+        mode: EnumProperty(items=[('PRESSURE', "Pressure", "Show the pressure material on the measured models"),
+                                  ('ORIGINAL', "Original", "Give the models their own materials back")])
+
+        def execute(self, context):
+            if self.mode == 'ORIGINAL':
+                n = _restore_materials()
+                self.report({'INFO'}, "Original materials restored on %d object%s" % (n, '' if n == 1 else 's'))
+                return {'FINISHED'}
+            objs = _pressure_objects(context.scene)
+            if not objs:
+                self.report({'WARNING'}, "No surface pressure yet: run a simulation with Surface Pressure on")
+                return {'CANCELLED'}
+            n = _apply_pressure_material(context.scene.slipstream, objs)
+            for area in context.screen.areas:  # colours need Material Preview or Rendered shading
+                if area.type == 'VIEW_3D':
+                    for sp in area.spaces:
+                        if sp.type == 'VIEW_3D' and sp.shading.type in ('SOLID', 'WIREFRAME'):
+                            sp.shading.type = 'MATERIAL'
+            self.report({'INFO'}, "Pressure material on %d object%s" % (n, '' if n == 1 else 's'))
             return {'FINISHED'}
 
     class SLIPSTREAM_OT_reset(bpy.types.Operator):
@@ -1629,6 +1784,16 @@ if bpy is not None:
             row.prop(st, "lines_z")
             sub.prop(st, "line_radius")
             L.prop(st, "make_pressure")
+            sub = L.column(align=True)
+            sub.active = st.make_pressure
+            sub.prop(st, "pressure_material")
+            row = sub.row(align=True)
+            row.prop(st, "cp_min")
+            row.prop(st, "cp_max")
+            row = sub.row(align=True)
+            row.operator("slipstream.pressure_view", text="Pressure", icon='SHADING_RENDERED').mode = 'PRESSURE'
+            row.operator("slipstream.pressure_view", text="Original Materials", icon='MATERIAL').mode = 'ORIGINAL'
+            sub.label(text="red = high pressure · blue = suction · grey = none")
             L.prop(st, "make_slice")
             sub = L.column(align=True)
             sub.active = st.make_slice
@@ -1669,7 +1834,7 @@ if bpy is not None:
         _abort_run(kill=True)
         LAST.clear()
 
-    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
+    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
                SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)
 
     def register():

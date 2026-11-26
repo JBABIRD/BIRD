@@ -1,0 +1,175 @@
+# Slipstream Aero for Blender (v0.5.1)
+
+A virtual wind tunnel inside Blender with three engines:
+
+| Engine | What it is | Use it for |
+|---|---|---|
+| **FluidX3D (GPU)** – default | [FluidX3D](https://github.com/ProjectPhysX/FluidX3D) by Dr. Moritz Lehmann: GPU lattice Boltzmann LES at the **real Reynolds number**, tens of millions of cells | drag/lift numbers worth comparing, detailed flow |
+| **OpenFOAM (accurate, CPU)** – new in v0.5 | [OpenFOAM v2606](https://www.openfoam.com) (openfoam.com, GPL) in WSL2: snappyHexMesh + steady RANS (k-ω SST, wall functions) at full scale | absolute drag **without calibration**, spinning wheels, final numbers |
+| **Quick Preview (CPU)** | NumPy port of [Slipstream](https://github.com/cekuhnen/Slipstream) by Claas Kuhnen | flow pictures in seconds, no GPU or compiler needed |
+
+## OpenFOAM engine (v0.5)
+
+### One-time setup (Windows)
+1. **WSL2 with Ubuntu:** open PowerShell *as administrator* and run `wsl --install -d Ubuntu-24.04`. Restart if asked,
+   then open "Ubuntu" from the Start menu once and create a Linux user name and password.
+2. **OpenFOAM v2606** (from openfoam.com), in the Ubuntu window:
+   ```
+   curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
+   sudo apt-get install -y openfoam2606-default
+   ```
+3. In Blender choose the engine **OpenFOAM** and press **Check OpenFOAM**. It should report the version, the
+   processors and the memory WSL can use.
+4. **Memory:** WSL gets half of the PC's memory by default. Standard needs about 12 GB, Fine about 35 GB. To give WSL
+   more, create `%UserProfile%\.wslconfig` with
+   ```
+   [wsl2]
+   memory=48GB
+   ```
+   and run `wsl --shutdown` once.
+
+### What a run does
+1. **Geometry:** the selected meshes are taken in real-world size. Interior parts (seats, engine bay, hidden geometry)
+   are left out (*Outer Skin Only*), the tyres are found where the model touches the ground (no part names needed) and
+   get their own patches, and the frontal area is measured.
+2. **Case:** a complete OpenFOAM case is written to `%LOCALAPPDATA%\SlipstreamAero\openfoam\<model>`:
+   tunnel 10 car lengths long (3 in front), blockage about 1.5 %; ground plane 1 cm above the tyre bottoms (contact
+   patch); refinement around the car, the underbody and the wake; 2–3 boundary layers.
+3. **Run** (inside WSL, in `~/slipstream_openfoam/<model>`): blockMesh → snappyHexMesh → potentialFoam → simpleFoam,
+   in parallel on the chosen number of cores. The road moves at the air speed and the tyres turn at road speed
+   (rotating wall) when *Spinning Wheels* is on.
+4. **Results:** Cd, Cl, Cs averaged over the last 30 % of the iterations; time-averaged pressure on the car's surface
+   (vertex colours); velocity and pressure on a grid around the car for streamlines and the slice plane. Logs and the
+   raw results are copied back next to the case (`logs`, `postProcessing`).
+
+### Presets
+| Quality | Cells (estimate) | Surface cells | Iterations | Typical time on 8 cores |
+|---|---|---|---|---|
+| Draft | ~3 M | 10–20 mm | 800 | well under an hour |
+| Standard | ~8 M | 7.5–15 mm | 1500 | a few hours |
+| Fine | ~25 M | 5–10 mm | 2500 | for the 32-core tower |
+
+*Stop* while solving makes OpenFOAM write and finish: you get results from the iterations so far.
+
+### Notes
+* Steady RANS gives an average flow; the ± and *Settled* show how much the drag still moves.
+* Game and Sketchfab models: a flat underbody or closed grille changes the real drag by much more than the solver
+  error, as with the other engines.
+* The times above are rough until measured on your machines.
+
+## Requirements for the FluidX3D engine
+* A GPU with OpenCL (NVIDIA, AMD or Intel; current driver).
+* **Windows:** *Build Tools for Visual Studio* with the *Desktop development with C++* workload (MSVC toolset).
+  **Linux:** `g++` and an OpenCL runtime. **macOS:** Xcode command line tools.
+* **git** (or download FluidX3D as a zip yourself and point the add-on preferences at the folder).
+
+On the first run the add-on clones FluidX3D into
+`%LOCALAPPDATA%\SlipstreamAero\FluidX3D` (Linux/macOS: `~/.local/share/SlipstreamAero/FluidX3D`). It then
+replaces `src/setup.cpp` with the wind tunnel setup in `fluidx3d/slipstream_setup.cpp` and switches the needed
+extensions in `src/defines.hpp` (originals kept as `.orig`). Then it compiles. Later runs reuse that build.
+
+## Install
+Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from Disk…* and pick the zip.
+
+## Use
+1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
+   mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
+2. Sidebar (N) > **Slipstream**. Set the engine, *Nose Direction* (default −Y), air speed and quality.
+3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
+4. Results go into a **Slipstream (model name)** collection, one per tested model, so several cars can sit in one
+   scene. The *Compare Runs* panel lists every finished run (model, quality, calibrated and raw Cd):
+   * **Streamlines**: tubes coloured by speed (`speed` attribute; 1.0 = wind speed).
+   * **Slice plane**: speed, pressure or swirl. Move it, then *Update Visuals*. It runs right up to the body: cells
+     inside the model take the colour of the nearest air, and the model hides them.
+   * **Surface pressure** on your meshes: `Slipstream Cp` colour attribute and `slipstream_cp` float.
+     With FluidX3D it is measured at every vertex at full grid resolution.
+   * **Numbers**: Cd, Cl, Cs ± averaging uncertainty, frontal area, drag force and power, lift, and how settled the run is.
+     Open *What do these numbers mean?* at the bottom of the Results panel for a one-line explanation of each value
+     (v0.3.6).
+
+Quality presets (FluidX3D) are defined by **grid cells along the model**, so every computer computes the same grid
+and gets the same numbers; a faster GPU just finishes sooner:
+
+| Preset | Cells along the model | Air run (model lengths) | Taycan: RTX 4070 Laptop | RTX 3500 Ada Laptop | RTX 6000 Ada |
+|---|---|---|---|---|---|
+| Preview | 90 | 3 + 2 | ~0.5 min | ~0.3 min | ~0.1 min |
+| Standard | 145 | 4 + 4 | ~4 min | ~2.5 min | ~1 min |
+| Fine | 180 | 4 + 6 | ~12 min | ~7 min | ~3 min |
+| Max | all GPU memory | 4 + 6 | 182 cells, ~13 min | 208 cells, ~13 min | 331 cells, ~37 min |
+
+Times are estimated from GPU memory bandwidth and don't include setup. *Max* gives the most detail on big GPUs,
+but the calibration was only measured up to Fine, so the panel flags its calibrated value as less certain. If a
+preset doesn't fit the GPU memory budget (very large or wide models on small GPUs), it's coarsened automatically
+and the panel says so. The budget is set in the add-on preferences (default: 70% of GPU memory).
+
+## How the FluidX3D run is set up
+* **Voxelization is done by the add-on, not by FluidX3D.** It marks every cell the surface touches (at 2× resolution),
+  floods the outside air from the box borders, and treats everything the air can't reach as solid. Downloaded models
+  (triangle soups, overlapping panels, interiors, unwelded STL imports) work without repair. FluidX3D's own
+  ray-parity voxelizer needs watertight meshes and failed on a real car model.
+* **Forces are read on odd time steps only.** With FluidX3D's in-place streaming, the force field read on even steps
+  was badly scattered in testing (Cd 0.44 ± 3.7 vs 0.51 ± 0.08 on odd steps, same flow).
+* **Moving road:** the floor moves at wind speed except under the model's footprint, where it is held still. A rigid
+  model can't roll its wheels, and road sliding under a still body in a gap of a few cells made the run unstable.
+* **Leaky meshes are sealed automatically.** Imported game or Sketchfab models often have panel gaps. The outside
+  air then floods the cabin, and the body comes out hollow (a Lexus ES model: 2.95 m³ instead of 8.3 m³). The add-on
+  also voxelizes with a ~1 cm morphological closing and uses that only when it is clearly bigger, so watertight
+  models keep exactly the geometry the calibration was measured with. The panel note says when this happened.
+* Surface pressure is measured at every mesh vertex: in the first air cell next to it, searched on both sides
+  because downloaded meshes often have flipped normals.
+
+## Accuracy
+* **FluidX3D engine**: LES at the real Reynolds number, but without a wall model. In FluidX3D's own Ahmed body
+  example the author notes drag comes out 1.3–2× too high. Cells near the ground and around fine details limit
+  accuracy too. Compare design changes at identical settings, and check your setup once against a model with
+  published data (e.g. the DrivAer car or the Ahmed body).
+* Tests on an RTX 4070 Laptop GPU (Nov 2026):
+  * Sphere at Re 19,000, free air, Preview: Cd 0.58 (textbook 0.40–0.47).
+  * Porsche Taycan at 100 km/h, Preview (91 cells long, about 35 s each): Cd 0.58 in free air, 0.65 on a fixed
+    floor, 0.55 on the moving road (Porsche publishes 0.22).
+  * Grid refinement, Taycan on the moving road: Preview 0.553, Standard (44.5 M cells) 0.480, Fine (89.5 M cells,
+    182 cells long) 0.442 ± 0.004. Extrapolated to an infinitely fine grid (first order): about 0.34, or about 1.5×
+    the published value. That remaining gap is the no-wall-model bias.
+  * Expect numbers to drop as the grid gets finer. They are for comparing designs, not for quoting.
+* **Calibrated Cd (v0.3).** The Results panel shows raw drag and drag scaled by a reference test at the same
+  quality. Pick the profile under *Calibration*:
+  * **Car (DrivAer)** (default): the open DrivAerML dataset, run 1. It is a realistic car with wheels, mirrors and
+    a detailed underbody, tested with static wheels, a fixed floor and 140 km/h. The reference is its high-fidelity
+    CFD, Cd·A = 0.675 m²; that CFD reads ~7% above the wind tunnel on the DrivAer baseline. The raw bias was steady at
+    1.85–1.91× on all grids.
+  * **Bluff body (Ahmed)**: Ahmed body, 25° slant, wind-tunnel Cd ≈ 0.29. The raw bias was 2.5–2.9×.
+  * **None**: raw values only.
+
+  | Quality | DrivAer raw Cd·A | Car factor | Ahmed raw Cd | Bluff factor | Taycan raw | Taycan, car-calibrated (Porsche 0.22) |
+  |---|---|---|---|---|---|---|
+  | Preview | 1.246 | 0.542 | 0.834 | 0.350 | 0.553 | 0.299 |
+  | Standard | 1.289 | 0.523 | 0.768 | 0.380 | 0.480 | 0.251 |
+  | Fine | 1.257 | 0.537 | 0.735 | 0.397 | 0.442 | **0.237 (+8%)** |
+
+  The factor is interpolated for the actual cells along the model in each run.
+  Use Standard or Fine for numbers. Preview is too coarse for small gaps and details, so it's for pictures only. The
+  bias depends on the body type: the Ahmed body needs a much stronger correction than a car, so choose the matching
+  profile. Lift and pressure colours are not calibrated. Neither FP16C storage nor a lower lattice speed (0.05) changed
+  the raw results: the bias comes from the grid resolution and the missing wall model.
+* **Real cars (v0.3.6 check).** Four Sketchfab/game models, Fine, moving road, 100 km/h, Car calibration:
+
+  | Model | Calibrated Cd | Published | Error |
+  |---|---|---|---|
+  | Porsche Taycan | 0.241 | 0.22 | +10% |
+  | Lexus ES 300h (flat underbody) | 0.226 | 0.26 | −13% |
+  | Zeekr 7X 2025 (flat underbody) | 0.265 | 0.247 | +7% |
+  | VW ID.4 2021 (flat underbody) | 0.265 | 0.28 | −5% |
+
+  The factor that would match each car exactly averages 0.541 ± 0.060, within 1% of the DrivAer factor, so the
+  calibration has no overall bias; the ±11% scatter comes from what the models leave out (underbody, grille
+  openings) and from their frontal area (large mirrors lower the Cd). The ranking between close cars is not reliable.
+* **CPU preview**: scaled-down Reynolds number. Car-like shapes read 2–3× (or more) too high. Use it for pictures.
+
+## Licences
+* **OpenFOAM** (openfoam.com) is free software under the GNU GPL v3. It is not bundled or modified: you install it in
+  WSL yourself, and the add-on only writes input files for it and reads its output.
+* Slipstream Aero add-on code: MIT (see LICENSE). The CPU solver is a port of Slipstream (MIT, Claas Kuhnen).
+* **FluidX3D is not included.** It is downloaded from its official repository and used under its own licence:
+  free for public research, education and personal use; **no commercial and no military use**; altered versions
+  must be marked as such. The setup file this add-on installs is marked as an altered file. See FluidX3D's
+  LICENSE.md, and cite its references if you publish results.

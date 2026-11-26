@@ -1,0 +1,19 @@
+schema_version = "1.0.0"
+
+id = "slipstream_aero"
+version = "0.5.1"
+name = "Slipstream Aero"
+tagline = "Virtual wind tunnel: FluidX3D GPU, OpenFOAM or CPU preview"
+maintainer = "Slipstream Aero port"
+type = "add-on"
+website = "https://github.com/cekuhnen/Slipstream"
+tags = ["Physics", "Mesh"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:MIT"]
+copyright = ["2026 Claas Kuhnen (original Slipstream)"]
+
+[permissions]
+network = "Downloads FluidX3D from GitHub on first use"
+files = "Builds FluidX3D locally and writes OpenFOAM cases; exchanges case files with both solvers"

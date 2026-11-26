@@ -1,0 +1,1689 @@
+# SPDX-License-Identifier: MIT
+# Slipstream Aero for Blender - virtual wind tunnel.
+#   * Main engine: FluidX3D (GPU lattice Boltzmann, https://github.com/ProjectPhysX/FluidX3D, (c) Dr. Moritz Lehmann).
+#     FluidX3D is not bundled: the add-on downloads and builds it on the user's machine, under its own license
+#     (non-commercial use only).
+#   * Accurate engine: OpenFOAM v2606 (openfoam.com, GPL) installed by the user in WSL2; the add-on writes and runs a
+#     snappyHexMesh + simpleFoam (k-omega SST) case and reads the results back.
+#   * Quick preview engine: CPU (NumPy) port of the Slipstream browser wind tunnel
+#     (https://github.com/cekuhnen/Slipstream, (c) 2026 Claas Kuhnen, MIT License).
+
+bl_info = {
+    "name": "Slipstream Aero",
+    "author": "Slipstream port by Claas Kuhnen's design; GPU engine FluidX3D by Moritz Lehmann",
+    "version": (0, 2, 0),
+    "blender": (4, 2, 0),
+    "location": "3D Viewport > Sidebar (N) > Slipstream",
+    "description": "Virtual wind tunnel (FluidX3D on the GPU, or a quick CPU preview): streamlines, surface pressure, "
+                   "flow slices and drag/lift",
+    "category": "Physics",
+}
+
+try:
+    import bpy
+except ImportError:  # allows the solver modules to be imported and tested outside Blender
+    bpy = None
+
+if bpy is not None:
+    import math
+    import threading
+    import time
+    import numpy as np
+    from mathutils import Matrix
+    from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty)
+
+    import os
+    import subprocess
+    from . import lbm, voxel, fields, fx_backend, of_backend
+
+    COLL_NAME = "Slipstream"
+    OUTPUT_NAMES = ("Slipstream Tunnel", "Slipstream Streamlines", "Slipstream Slice", "Slipstream Wheels")
+
+    # short explanations shown under "What do these numbers mean?" in the Results panel
+    RESULT_HELP_FX = (
+        ("Calibrated Cd",
+         "The number to compare with published drag coefficients (e.g. Taycan 0.22). It is the raw Cd scaled "
+         "by a reference wind-tunnel test at the same grid. Lower = less air resistance. Checked on four "
+         "real cars: within about ±13%, depending on how much detail the model leaves out."),
+        ("Calibrated drag · kW",
+         "Air-resistance force on the model at the set air speed (in newtons), and the power needed only to "
+         "push through the air at that speed. Both grow fast with speed (force with speed², power with speed³)."),
+        ("Drag coeff. Cd (raw)",
+         "Cd straight from the solver, about 2× too high without a wall model; use it only to compare runs "
+         "at the same settings. '±' is how much it still wandered while averaging."),
+        ("Lift / Downforce coeff. Cl",
+         "Vertical force coefficient. Positive lifts the model (less grip), negative presses it down. "
+         "Not calibrated: use it to compare variants."),
+        ("Side coeff. Cs",
+         "Sideways force coefficient. Near 0 for a symmetric model in straight flow; grows with yaw (crosswind)."),
+        ("Frontal area",
+         "Size of the model's shadow seen from the front, mirrors and wheels included. All coefficients use "
+         "it, so a model with extra width (e.g. large mirrors) reads a lower Cd. Cd × area sets the drag force."),
+        ("Drag force · Drag power · Lift force",
+         "The same forces from the raw (uncalibrated) coefficients."),
+        ("Reynolds",
+         "Ratio of the air's momentum to its viscosity at real size and speed, and the value simulated. "
+         "When they match, the flow behaves like the real car's."),
+        ("Blockage",
+         "Share of the tunnel cross-section the model fills. Under 10% the tunnel walls barely affect the result."),
+        ("Settled",
+         "How much Cd still changed at the end of the run. Under 2% means the result has settled."),
+    )
+    RESULT_HELP_OF = (
+        ("Drag coeff. Cd",
+         "Air-resistance coefficient from OpenFOAM, on the model's own frontal area. No calibration: steady RANS "
+         "(k-omega SST) with wall functions at full scale, averaged over the last 30% of iterations. Lower = less "
+         "drag. How close it gets to a published value depends mostly on how much detail the model has."),
+        ("Lift / Downforce coeff. Cl",
+         "Vertical force coefficient. Positive lifts the model, negative presses it down."),
+        ("Side coeff. Cs",
+         "Sideways force coefficient; near 0 in straight flow, grows with yaw."),
+        ("Frontal area",
+         "The model's shadow seen from the front, mirrors and wheels included. Cd x area sets the drag force."),
+        ("Drag force · Drag power · Lift force",
+         "Forces at the set air speed, and the power needed only to push through the air."),
+        ("Wheels",
+         "With the moving road, the tyres are found where the model touches the ground and turn at road speed "
+         "(rotating wall), like on a rolling-road wind tunnel. The wire circles show what was found."),
+        ("Settled",
+         "How much Cd changed between the two halves of the averaging window. Under 2% is settled; more means "
+         "the flow is unsteady or needs more iterations (use a finer quality)."),
+    )
+    RESULT_HELP_CPU = (
+        ("Drag coeff. Cd",
+         "Air-resistance coefficient. Lower = less drag. The CPU preview runs at a scaled-down Reynolds number, "
+         "so treat it as rough; use FluidX3D for real numbers."),
+        ("Lift / Downforce coeff. Cl",
+         "Vertical force coefficient. Positive lifts the model, negative presses it down."),
+        ("Side coeff. Cs",
+         "Sideways force coefficient; near 0 in straight flow, grows with yaw."),
+        ("Frontal area",
+         "The model's shadow seen from the front; all coefficients use it."),
+        ("Drag force · Drag power · Lift force",
+         "Forces at the set air speed, and the power needed only to push through the air."),
+        ("Reynolds",
+         "Real value vs the value simulated. The preview's is much lower, which is why its numbers are rough."),
+        ("Blockage",
+         "Share of the tunnel cross-section the model fills. Keep it under 10%."),
+        ("Settled",
+         "How much Cd still changed at the end of the run. Under 2% means the result has settled."),
+    )
+
+    def _case_key(scene):
+        """Name of the model being tested (its collection), used to keep each model's outputs apart."""
+        for src in ((RUN.get('meta') if RUN else None), (LAST.get('meta') if LAST else None)):
+            if src and src.get('case'):
+                return src['case']
+        return scene.name
+
+    def _oname(scene, base):
+        """Per-model output names, so runs on different models don't replace each other's objects."""
+        return "%s (%s)" % (base, _case_key(scene))
+
+    def _case_name(objs, scene):
+        names = None
+        for o in objs:
+            cs = {c.name for c in o.users_collection if c != scene.collection}
+            names = cs if names is None else (names & cs)
+        if names:
+            return sorted(names)[0]
+        root = objs[0] if objs else None
+        while root is not None and root.parent is not None:
+            root = root.parent
+        return root.name if root is not None else scene.name
+    RUN = {}      # live run state (thread, tunnel, judge, info)
+    LAST = {}     # last finished result, for rebuilding visuals
+
+    # ------------------------------------------------------------------ properties
+    RES_ITEMS = [
+        ('DRAFT', "Draft", "80 x 40 x 40 cells - seconds to a minute"),
+        ('LOW', "Low", "96 x 48 x 48 cells - about a minute"),
+        ('MEDIUM', "Medium", "128 x 64 x 64 cells - a few minutes"),
+        ('HIGH', "High", "176 x 88 x 88 cells - 10+ minutes"),
+        ('ULTRA', "Ultra", "240 x 120 x 120 cells - very slow on CPU"),
+    ]
+    AXIS_ITEMS = [
+        ('NEG_Y', "-Y", "Model nose points along -Y (Blender's front view convention)"),
+        ('POS_Y', "+Y", "Model nose points along +Y"),
+        ('NEG_X', "-X", "Model nose points along -X"),
+        ('POS_X', "+X", "Model nose points along +X"),
+    ]
+    AXIS_VEC = {'NEG_Y': (0, -1, 0), 'POS_Y': (0, 1, 0), 'NEG_X': (-1, 0, 0), 'POS_X': (1, 0, 0)}
+
+    def _detect_vram_mb():
+        try:
+            out = subprocess.run(['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
+                                 capture_output=True, text=True, timeout=10,
+                                 creationflags=0x08000000 if os.name == 'nt' else 0).stdout
+            return int(out.split()[0])
+        except Exception:
+            return 0
+
+    class SlipstreamPreferences(bpy.types.AddonPreferences):
+        bl_idname = __package__
+
+        fx_dir: StringProperty(name="FluidX3D Folder", subtype='DIR_PATH', default=fx_backend.default_install_dir(),
+                               description="Private FluidX3D checkout used by the add-on (downloaded on first run). "
+                                           "Its setup.cpp and defines.hpp get replaced, so don't point this at a "
+                                           "copy you use for other things")
+        vram_mb: IntProperty(name="GPU Memory to Use (MB)", default=0, min=0,
+                             description="Memory budget for the simulation grid; 0 = about 70% of the GPU's memory")
+        precision: EnumProperty(name="Storage", items=[
+            ('FP16S', "FP16S (fast)", "16-bit storage: half the memory, twice the speed (FluidX3D default)"),
+            ('FP16C', "FP16C (accurate)", "16-bit storage with a more accurate custom format, a bit slower"),
+            ('FP32', "FP32", "32-bit storage: twice the memory")], default='FP16S')
+
+        def draw(self, context):
+            L = self.layout
+            L.prop(self, "fx_dir")
+            row = L.row()
+            row.prop(self, "vram_mb")
+            gpu = _detect_vram_mb()
+            row.label(text=("GPU has %d MB" % gpu) if gpu else "GPU memory unknown")
+            L.prop(self, "precision")
+            box = L.box()
+            for line in ("FluidX3D (c) Dr. Moritz Lehmann - github.com/ProjectPhysX/FluidX3D.",
+                         "It is downloaded and compiled on this computer and used under its own license:",
+                         "free for public research, education and personal use; no commercial or military use."):
+                box.label(text=line)
+
+    def _prefs():
+        try:
+            return bpy.context.preferences.addons[__package__].preferences
+        except (KeyError, AttributeError):
+            return None
+
+    def _vram_budget():
+        p = _prefs()
+        if p and p.vram_mb > 0:
+            return p.vram_mb
+        total = _detect_vram_mb()
+        return int(total * 0.7) if total else 2000
+
+    class SlipstreamSettings(bpy.types.PropertyGroup):
+        engine: EnumProperty(name="Engine", items=[
+            ('FLUIDX3D', "FluidX3D (GPU)", "Real-Reynolds-number LES on the GPU with FluidX3D: millions of cells, "
+                                           "numbers worth comparing"),
+            ('OPENFOAM', "OpenFOAM (accurate, CPU)", "OpenFOAM v2606 in WSL2: meshes the model with snappyHexMesh and "
+                                                    "solves steady RANS (k-omega SST): absolute drag without "
+                                                    "calibration, minutes to hours"),
+            ('CPU', "Quick Preview (CPU)", "Slipstream's small CPU tunnel: flow pictures in seconds, rough numbers")],
+            default='FLUIDX3D')
+        quality: EnumProperty(name="Quality", items=[
+            ('PREVIEW', "Preview", "90 cells along the model, short run: pictures in about a minute"),
+            ('STANDARD', "Standard", "145 cells along the model, 4 + 4 model lengths of air"),
+            ('FINE', "Fine", "180 cells along the model, longer averaging"),
+            ('MAX', "Max (all GPU memory)", "As many cells as the GPU budget allows: most detail, slowest; "
+                                           "calibration is only measured up to Fine")], default='STANDARD')
+        tunnel: EnumProperty(name="Tunnel Size", items=[
+            ('COMPACT', "Compact", "Smaller box, more cells on the model, more wall effect"),
+            ('STANDARD', "Standard", "About 3% blockage for a car"),
+            ('LARGE', "Large", "Least wall effect, fewer cells on the model")], default='STANDARD')
+        ground: EnumProperty(name="Ground", items=[
+            ('MOVING', "Moving Road", "Floor moves at the wind speed like a road, except under the model's footprint "
+                                      "(rigid models can't roll their wheels; a road sliding under a still body is unstable)"),
+            ('FIXED', "Fixed Floor", "Floor stands still, like a simple wind tunnel"),
+            ('NONE', "No Floor", "Model floats in free air (aircraft, helmets, drones)")], default='MOVING')
+        gap: FloatProperty(name="Ride Gap", default=0.0, min=0.0, unit='LENGTH',
+                           description="Extra gap between the model's lowest point and the floor (real-world size)")
+        calibration: EnumProperty(name="Calibration", items=[
+            ('CAR', "Car (DrivAer)", "Scale drag by the DrivAerML car test: for cars and similar road vehicles"),
+            ('BLUFF', "Bluff Body (Ahmed)", "Scale drag by the Ahmed body test: for simple blunt shapes"),
+            ('NONE', "None", "Show only the raw FluidX3D drag")], default='CAR')
+        resolution: EnumProperty(name="Resolution", items=RES_ITEMS, default='LOW')
+        forward_axis: EnumProperty(name="Nose Direction", items=AXIS_ITEMS, default='NEG_Y',
+                                   description="Which way the front of the model faces; the air blows at it")
+        speed: FloatProperty(name="Air Speed", default=100.0, min=1.0, max=1200.0, soft_max=400.0,
+                             description="Air speed in km/h (the CPU preview caps it at 200)")
+        real_length: FloatProperty(name="Real Length", default=0.0, min=0.0, unit='LENGTH',
+                                   description="Real-world length of the model along the flow (0 = use its size in the scene)")
+        size: FloatProperty(name="Scale in Tunnel", default=0.35, min=0.08, max=0.6, subtype='FACTOR',
+                            description="Model length as a fraction of the tunnel length (smaller = less wall effect, fewer cells on the model)")
+        height: FloatProperty(name="Height", default=0.0, min=0.0, max=0.6, subtype='FACTOR',
+                              description="Gap under the model as a fraction of the tunnel height")
+        yaw: FloatProperty(name="Yaw", default=0.0, min=-45.0, max=45.0, description="Crosswind angle (degrees)")
+        pitch: FloatProperty(name="Pitch", default=0.0, min=-30.0, max=30.0, description="Nose up/down angle (degrees)")
+        keep_thin: BoolProperty(name="Keep Thin Parts", default=True,
+                                description="Mark every cell the surface touches, so thin or open parts (wings, mirrors, sheets) stay solid")
+        precise: BoolProperty(name="Precise Average", default=False,
+                              description="Keep averaging 2-4 passes of air after the flow is steady, for a tighter ± on the numbers")
+
+        make_lines: BoolProperty(name="Streamlines", default=True)
+        lines_y: IntProperty(name="Rows", default=10, min=1, max=60)
+        lines_z: IntProperty(name="Columns", default=14, min=1, max=60)
+        line_radius: FloatProperty(name="Tube Radius", default=0.12, min=0.0, max=2.0,
+                                   description="Streamline tube radius in grid cells (0 = edges only)")
+        make_pressure: BoolProperty(name="Surface Pressure", default=True)
+        make_slice: BoolProperty(name="Slice Plane", default=True)
+        slice_axis: EnumProperty(name="Slice", items=[('SIDE', "Side", "Vertical plane along the flow"),
+                                                      ('TOP', "Top", "Horizontal plane")], default='SIDE')
+        slice_pos: FloatProperty(name="Position", default=0.5, min=0.0, max=1.0, subtype='FACTOR')
+        slice_mode: EnumProperty(name="Show", items=[('SPEED', "Speed", ""), ('PRESSURE', "Pressure", ""),
+                                                     ('SWIRL', "Swirl", "Vorticity across the plane")], default='SPEED')
+        show_tunnel: BoolProperty(name="Tunnel Box", default=True)
+        of_quality: EnumProperty(name="Quality", items=[
+            (k, v['label'], v['note']) for k, v in of_backend.QUALITY.items()], default='STANDARD')
+        spin_wheels: BoolProperty(name="Spinning Wheels", default=True,
+                                  description="Find the tyres where the model touches the ground and let them turn at "
+                                              "road speed (moving road only)")
+        of_skin: BoolProperty(name="Watertight Hull", default=True,
+                              description="Simulate a sealed outer hull of the model (gaps of a few cm closed, interior "
+                                          "parts dropped), like the FluidX3D voxel model. Turn off only for clean, "
+                                          "closed CAD surfaces")
+        of_cores: IntProperty(name="CPU Cores", default=0, min=0, max=256,
+                              description="Cores OpenFOAM may use (0 = half of the logical processors)")
+        of_env: StringProperty(default="")  # result of the last OpenFOAM check
+        wheel_info: StringProperty(default="")
+        show_help: BoolProperty(name="What do these numbers mean?", default=False,
+                                description="Show a short explanation of every result value")
+
+        # results (written by the add-on)
+        status: StringProperty(default="")
+        progress: FloatProperty(default=0.0, min=0.0, max=1.0, subtype='FACTOR')
+        has_result: BoolProperty(default=False)
+        cd: FloatProperty(default=0.0)
+        cl: FloatProperty(default=0.0)
+        cs: FloatProperty(default=0.0)
+        se_cd: FloatProperty(default=0.0)
+        se_cl: FloatProperty(default=0.0)
+        area: FloatProperty(default=0.0)
+        drag_n: FloatProperty(default=0.0)
+        lift_n: FloatProperty(default=0.0)
+        power_kw: FloatProperty(default=0.0)
+        re_real: FloatProperty(default=0.0)
+        re_sim: FloatProperty(default=0.0)
+        blockage: FloatProperty(default=0.0)
+        rate: FloatProperty(default=0.0)
+        note: StringProperty(default="")
+        eta: FloatProperty(default=-1.0)
+        cal: FloatProperty(default=0.0)  # calibration factor used for the last FluidX3D run (0 = none)
+        history: StringProperty(default="[]")  # JSON list of finished runs, for comparing models
+        drift: FloatProperty(default=0.0)
+        grid_info: StringProperty(default="")
+        case_dir: StringProperty(default="")
+
+    # ------------------------------------------------------------------ geometry gathering
+    def _rotation(st):
+        f = np.array(AXIS_VEC[st.forward_axis], float)
+        xt = -f
+        yt = np.array([0.0, 0.0, 1.0])
+        zt = np.cross(xt, yt)
+        R = np.stack([xt, yt, zt])  # world -> tunnel axes
+        a = math.radians(-st.yaw)
+        Ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
+        b = math.radians(-st.pitch)
+        Rz = np.array([[math.cos(b), -math.sin(b), 0], [math.sin(b), math.cos(b), 0], [0, 0, 1]])
+        return R, Ry @ Rz @ R
+
+    def _object_triangles(obj, depsgraph):
+        ev = obj.evaluated_get(depsgraph)
+        me = ev.to_mesh()
+        try:
+            me.calc_loop_triangles()
+            nv = len(me.vertices)
+            nt = len(me.loop_triangles)
+            if nt == 0:
+                return np.zeros((0, 3, 3))
+            co = np.empty(nv * 3, dtype=np.float64)
+            me.vertices.foreach_get('co', co)
+            tri = np.empty(nt * 3, dtype=np.int64)
+            me.loop_triangles.foreach_get('vertices', tri)
+            co = co.reshape(-1, 3)
+            mw = np.array(obj.matrix_world)
+            co = co @ mw[:3, :3].T + mw[:3, 3]
+            return co[tri.reshape(-1, 3)]
+        finally:
+            ev.to_mesh_clear()
+
+    def _is_output(o):
+        """Objects the add-on created itself must never be simulated."""
+        if o.name in OUTPUT_NAMES or o.name.startswith("Slipstream "):
+            return True
+        return any(c.name == COLL_NAME or c.name.startswith(COLL_NAME + " (") for c in o.users_collection)
+
+    def _targets(context):
+        """Selected meshes plus every visible mesh below a selected object (e.g. the empty at the top of an
+        imported Sketchfab/FBX hierarchy)."""
+        sel = [o for o in context.selected_objects if not _is_output(o)]
+        act = context.active_object
+        if not sel and act is not None and not _is_output(act):
+            sel = [act]
+        out, seen = [], set()
+        stack = list(sel)
+        while stack:
+            o = stack.pop()
+            if o.name in seen or _is_output(o):
+                continue
+            seen.add(o.name)
+            try:
+                visible = o.visible_get()
+            except RuntimeError:
+                visible = False
+            if o.type == 'MESH' and visible:
+                out.append(o)
+            stack.extend(o.children)
+        return out
+
+    def _vertex_probes(objs):
+        """World-space vertex positions and normals of the target meshes, plus per-object counts."""
+        P, Nn, counts = [], [], []
+        for obj in objs:
+            me = obj.data
+            nv = len(me.vertices)
+            co = np.empty(nv * 3)
+            me.vertices.foreach_get('co', co)
+            nrm = np.empty(nv * 3)
+            try:
+                me.vertex_normals.foreach_get('vector', nrm)
+            except AttributeError:
+                me.vertices.foreach_get('normal', nrm)
+            mw = np.array(obj.matrix_world)
+            P.append(co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3])
+            Nn.append(nrm.reshape(-1, 3) @ np.linalg.inv(mw[:3, :3]))  # inverse-transpose for normals
+            counts.append((obj.name, nv))
+        if not P:
+            return np.zeros((0, 3)), np.zeros((0, 3)), counts
+        return np.concatenate(P), np.concatenate(Nn), counts
+
+    # ------------------------------------------------------------------ worker thread
+    def _worker(state):
+        tun, judge = state['tunnel'], state['judge']
+        info = state['info']
+        W = tun.W
+        FT = W / tun.u0
+        avg_start = (lbm.Judge.WARM_FT + 0.5) * FT
+        max_steps = (lbm.Judge.WARM_FT + (6 if judge.precise else 4)) * FT
+        t0 = time.time()
+        chunk = 20
+        try:
+            while not state.get('stop'):
+                F = np.zeros(3)
+                for k in range(chunk):
+                    keep = tun.steps >= avg_start and tun.steps % 4 == 0
+                    F += tun.step(measure=True, keep_fields=keep)
+                    if keep:
+                        tun.add_to_average()
+                judge.add(chunk, tun.coefficients(F / chunk))
+                status, done = judge.judge()
+                if tun.steps % 200 == 0 and not tun.healthy():
+                    tun.damp = min(8.0, tun.damp * 1.6)
+                    tun.set_viscosity()
+                    tun.reset()
+                    state['judge'] = judge = lbm.Judge(W, precise=judge.precise)
+                    info['note'] = "Flow turned unstable; restarted with extra damping (%.1fx)." % tun.damp
+                    continue
+                dt = max(1e-6, time.time() - t0)
+                info.update(status=status, progress=judge.progress, steps=tun.steps, rate=tun.steps * tun.N / dt / 1e6,
+                            result=judge.result)
+                if done:
+                    info['finished'] = 'steady'
+                    break
+                if tun.steps >= max_steps:
+                    info['finished'] = 'not steady'
+                    info['note'] = "Stopped after %d passes of air without a steady reading; numbers are rough." % round(max_steps / FT)
+                    break
+            else:
+                info['finished'] = 'stopped'
+            # make sure there is a field to show
+            if tun.avg is None:
+                tun.step(measure=False, keep_fields=True)
+                tun.add_to_average()
+        except Exception as e:  # report to the UI instead of dying silently
+            import traceback
+            traceback.print_exc()
+            info['error'] = str(e)
+            info['finished'] = 'error'
+
+    def _abort_run(kill=True):
+        """Stop the current run immediately (used by Reset, file load and add-on unload)."""
+        if not RUN:
+            return
+        RUN['stop'] = True
+        runner = RUN.get('runner')
+        if kill and runner is not None:
+            runner.kill()
+        th = RUN.get('thread')
+        if th:
+            th.join(timeout=5)
+        RUN.clear()
+        if bpy.app.timers.is_registered(_poll_timer):
+            bpy.app.timers.unregister(_poll_timer)
+
+    class _Stopped(Exception):
+        pass
+
+    def _fx_worker(state):
+        """Background thread: get + build FluidX3D, run the case, read results (no bpy access here)."""
+        info, job = state['info'], state['job']
+        plan = job['plan']
+
+        def log(s):
+            info['last_log'] = s[-160:]
+
+        try:
+            info.update(status='getting FluidX3D', progress=0.0)
+            fx_backend.clone(job['fx_dir'], log=log)
+            if state.get('stop'):
+                raise _Stopped()
+            info.update(status='compiling FluidX3D (first time: about a minute)')
+            exe = fx_backend.build(job['fx_dir'], job['precision'], log=log)
+            if state.get('stop'):
+                raise _Stopped()
+            info.update(status='voxelizing the model')
+            t0 = time.time()
+            geo = fx_backend.prepare_geometry(job['G'], plan, job['probes'], job['normals'])
+            gi = geo['info']
+            note = "Solid: %d cells (%.2f m³) in %.1f s." % (gi['solid_cells'], gi['volume_m3'], time.time() - t0)
+            if gi.get('sealed'):
+                note += (" The mesh has gaps (air leaked inside: %.2f m³); they were sealed automatically."
+                         % gi.get('volume_open_m3', 0.0))
+            if gi.get('probes'):
+                note += " Surface probes: %d%% placed." % round(100.0 * gi['probes_found'] / gi['probes'])
+            info['note'] = (job.get('note', '') + ' ' + note).strip()
+            if state.get('stop'):
+                raise _Stopped()
+            info.update(status='writing case')
+            fx_backend.write_case(job['fx_dir'], job['case_dir'], plan, fx_backend.tunnel_to_fx(job['G']), geo)
+            info.update(status='voxelizing on the GPU')
+            runner = fx_backend.Runner(exe, job['case_dir'], log=log)
+            state['runner'] = runner
+            runner.start()
+            stop_sent = False
+            last_stats = 0.0
+            while not runner.done:
+                time.sleep(0.4)
+                if state.get('stop') and not stop_sent:
+                    runner.stop()
+                    stop_sent = True
+                    info['status'] = 'stopping - writing results'
+                if runner.frontal and 'meta' in state:
+                    state['meta']['frontal'] = runner.frontal
+                if runner.t > 0:
+                    el = time.time() - runner.start_time
+                    info['progress'] = runner.progress
+                    info['rate'] = runner.t * plan.N / max(1e-6, el) / 1e6  # million cell updates per second
+                    info['eta'] = runner.eta() or -1.0
+                    if not stop_sent:
+                        info['status'] = 'warming up' if runner.t < plan.avg_start else 'averaging'
+                if runner.frontal and time.time() - last_stats > 2.0 and runner.t >= plan.avg_start:
+                    last_stats = time.time()
+                    res = fx_backend.coefficient_stats(fx_backend.read_forces(job['case_dir']), plan, runner.frontal)
+                    if res:
+                        info['result'] = res
+                        info['drift'] = res['drift']
+            if not os.path.exists(os.path.join(job['case_dir'], 'field.bin')):
+                raise RuntimeError(runner.error or "FluidX3D finished without writing results.")
+            info['status'] = 'reading results'
+            fld, solid, ds, samples = fx_backend.read_field(job['case_dir'])
+            rho = fx_backend.read_probes(job['case_dir'])
+            finfo = fx_backend.read_info(job['case_dir'])
+            frontal = int(finfo.get('frontal_cells', runner.frontal or 1))
+            state['meta']['frontal'] = frontal
+            forces = fx_backend.read_forces(job['case_dir'])
+            # averaging window; if stopped before it, coefficient_stats falls back to the second half of the run
+            res = fx_backend.coefficient_stats(forces, plan, frontal) if len(forces) else None
+            info['result'] = res
+            if res:
+                info['drift'] = res['drift']
+            info['payload'] = dict(field=fld, solid=solid, ds=ds, samples=samples, rho=rho)
+            info['finished'] = 'stopped' if (runner.stopped or stop_sent) else 'done'
+            if runner.t < plan.avg_start:
+                info['note'] = "Stopped before averaging started: numbers and pictures are from a flow still forming."
+        except _Stopped:
+            info['finished'] = 'cancelled'
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            info['error'] = str(e)
+            info['finished'] = 'error'
+
+    OF_STAGES = {'starting': 'starting OpenFOAM in WSL', 'blockMesh': 'background mesh (blockMesh)',
+                 'decomposePar': 'splitting the domain for the cores', 'mesh': 'meshing around the model (snappyHexMesh)',
+                 'snappyHexMesh': 'meshing around the model (snappyHexMesh)', 'checkMesh': 'checking the mesh',
+                 'init': 'initialising the flow (potentialFoam)', 'done': 'copying results'}
+
+    def _of_worker(state):
+        """Background thread: find OpenFOAM in WSL, prepare + write the case, run it, read results (no bpy here)."""
+        info, job = state['info'], state['job']
+
+        def log(s):
+            info['last_log'] = s[-160:]
+
+        try:
+            info.update(status='looking for OpenFOAM in WSL', progress=0.0)
+            env = of_backend.find_openfoam()
+            if 'error' in env:
+                raise RuntimeError(env['error'] + " " + env['help'])
+            info['env'] = "OpenFOAM v%s in WSL '%s', %d logical processors, %d GB" % (
+                env['version'], env['distro'], env['cores'], env['mem_gb'])
+            if state.get('stop'):
+                raise _Stopped()
+            cores = job['cores'] or max(1, env['cores'] // 2)
+            info.update(status='preparing the geometry (outer skin, wheels, frontal area)')
+            case = of_backend.Case(job['T'], job['speed'], job['quality'], job['ground'], job['spin'], cores,
+                                   job['gap'], job['skin'], job['name'])
+            # world -> sample-grid matrix (same convention as the FluidX3D field) for the visuals
+            g = case.grid
+            h, o, n = g['h'], g['origin'], g['n']
+            off = case.offset
+            g0 = np.array([o[0] + off[0], o[2] + off[1], off[2] - (o[1] + n[1] * h)])  # tunnel metres
+            M = np.eye(4)
+            M[:3, :3] = job['R_full'] * (job['mpu'] / h)
+            M[:3, 3] = -g0 / h
+            (bx0, by0, bz0), (bx1, by1, bz1) = case.box
+            circles = []
+            for w in case.wheels:
+                c = np.array(w['c'], float)
+                circles.append(dict(c=c, r=w['r'], z0=w['z0'], z1=w['z1']))
+            info['meta_update'] = dict(M=M, dims=(int(n[0]), int(n[2]), int(n[1])), u0=0.1, m_per_cell=h,
+                                       frontal=case.area / h ** 2, cross_cells=(by1 - by0) * (bz1 - bz0) / h ** 2,
+                                       grid=dict(g, V=case.V), case_obj=case, wheel_circles=circles)
+            info['grid_info'] = case.summary()
+            if case.wheels:
+                d = 2.0 * np.mean([w['r'] for w in case.wheels])
+                info['wheel_info'] = "%d %s · Ø %.2f m" % (len(case.wheels), 'spinning' if case.spin else 'still', d)
+            need = case.est_cells / 1e6 * 1.5
+            notes = list(case.notes)
+            if env['mem_gb'] and need > 0.9 * env['mem_gb']:
+                notes.append("The mesh may need about %.0f GB of memory, but WSL has %d GB: choose a lower quality, "
+                             "or give WSL more memory (memory= in %%UserProfile%%\\.wslconfig)." % (need, env['mem_gb']))
+            info['note'] = " ".join([info['env'] + "."] + notes)
+            if state.get('stop'):
+                raise _Stopped()
+            info.update(status='writing the OpenFOAM case')
+            case.write(job['case_dir'])
+            runner = of_backend.Runner(env, job['case_dir'], case.name, case.q['iters'], log=log)
+            state['runner'] = runner
+            runner.start()
+            stop_sent = False
+            last_fetch = time.time()
+            while not runner.done:
+                time.sleep(0.5)
+                if state.get('stop') and not stop_sent:
+                    runner.stop()
+                    stop_sent = True
+                    info['status'] = 'stopping - writing results' if runner.stage == 'solve' else 'stopping'
+                info['progress'] = runner.progress
+                info['eta'] = runner.eta() or -1.0
+                if not stop_sent:
+                    if runner.stage == 'solve':
+                        info['status'] = 'solving: iteration %d of %d' % (runner.it, case.q['iters'])
+                    else:
+                        info['status'] = OF_STAGES.get(runner.stage, runner.stage)
+                if runner.mesh_cells:  # real mesh size replaces the estimate
+                    info['grid_info'] = "OpenFOAM %s: %.1f M cells, %d iterations on %d cores" % (
+                        case.q['label'], runner.mesh_cells / 1e6, case.q['iters'], case.cores)
+                if runner.stage in ('mesh', 'snappyHexMesh') and time.time() - last_fetch > 15.0:
+                    last_fetch = time.time()
+                    runner.mesh_phase()
+                if runner.stage == 'solve' and runner.it > 50 and time.time() - last_fetch > 20.0:
+                    last_fetch = time.time()
+                    runner.fetch_coefficients()
+                    res = of_backend.coefficient_stats(of_backend.read_coefficients(job['case_dir']), case.area)
+                    if res:
+                        info['result'] = dict(cd=res['cd'], cl=res['cl'], cs=res['cs'], se=res['se'], drift=res['drift'])
+                        info['drift'] = res['drift']
+            if stop_sent and runner.stage != 'solve' and runner.stage != 'done':
+                raise _Stopped()
+            if runner.error and not (stop_sent and runner.stage == 'solve'):
+                raise RuntimeError(runner.error)
+            if stop_sent and runner.stage != 'solve' and runner.stage != 'done':
+                raise _Stopped()
+            info['status'] = 'reading results'
+            res = of_backend.coefficient_stats(of_backend.read_coefficients(job['case_dir']), case.area)
+            if res is None:
+                raise RuntimeError("OpenFOAM finished without force coefficients (see the logs in %s)" % job['case_dir'])
+            info['result'] = dict(cd=res['cd'], cl=res['cl'], cs=res['cs'], se=res['se'], drift=res['drift'])
+            info['drift'] = res['drift']
+            fld, solid = of_backend.read_grid(job['case_dir'], dict(case.grid, V=case.V))
+            Xf, pf = of_backend.read_surface_pressure(job['case_dir'])
+            info['payload'] = dict(field=fld, solid=solid, faces=Xf, p=pf, case=case)
+            if runner.notes:
+                info['note'] = (info.get('note', '') + " " + " ".join(runner.notes)).strip()
+            if fld is None or Xf is None:
+                info['note'] = (info.get('note', '') + " Some flow samples were not written (see logs); numbers "
+                                "are complete.").strip()
+            info['finished'] = 'stopped' if stop_sent else 'done'
+        except _Stopped:
+            info['finished'] = 'cancelled'
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            info['error'] = str(e)
+            info['finished'] = 'error'
+
+    def _of_finalize():
+        """Main thread: OpenFOAM results -> LAST (flow grid for streamlines/slice, Cp per vertex for the colours)."""
+        payload = RUN['info'].get('payload')
+        if not payload:
+            return None
+        meta = dict(RUN['meta'])
+        fld, solid, case = payload['field'], payload['solid'], payload['case']
+        if solid is not None:
+            meta['box'] = _solid_box(solid)
+        cp = {}
+        Xf, pf = payload['faces'], payload['p']
+        if Xf is not None and len(Xf):
+            from mathutils import kdtree, Vector
+            R = meta['R_full']
+            job = RUN['job']
+            Tf = case.to_tunnel(Xf)
+            Wf = (Tf / job['mpu']) @ R  # tunnel metres -> world (R_full is orthonormal)
+            tree = kdtree.KDTree(len(Wf))
+            for i, q in enumerate(Wf):
+                tree.insert(Vector(q), i)
+            tree.balance()
+            V = case.V
+            cpf = pf / (0.5 * V * V)
+            far = 0.03 / job['mpu']  # vertices further than 3 cm from the sampled surface: no reading (interior parts)
+            P = meta['probes']
+            vals = np.full(len(P), np.nan)
+            for i, q in enumerate(P):
+                co, idx, dist = tree.find(Vector(q))
+                if idx is not None and dist <= far:
+                    vals[i] = cpf[idx]
+            k = 0
+            for name, n in meta['counts']:
+                cp[name] = vals[k:k + n]
+                k += n
+        return dict(field=fld, solid=solid if solid is not None else np.zeros((1, 1, 1), bool), meta=meta,
+                    targets=RUN['targets'], cp=cp)
+
+    def _fx_finalize():
+        """Main thread: turn a finished FluidX3D run into the LAST structure used by the visuals."""
+        payload = RUN['info'].get('payload')
+        if not payload:
+            return None
+        meta = dict(RUN['meta'])
+        ds = payload['ds']
+        S = np.diag([1.0 / ds, 1.0 / ds, 1.0 / ds, 1.0])
+        meta['M'] = S @ meta['M']  # world -> down-sampled tunnel grid
+        fld, solid = payload['field'], payload['solid']
+        D, H, W = solid.shape
+        meta['dims'] = (W, H, D)
+        meta['box'] = _solid_box(solid)
+        cp = {}
+        rho = payload['rho']
+        if rho is not None:
+            u0 = meta['u0']
+            vals = np.where(rho > 0, (rho - 1.0) / 3.0 / (0.5 * u0 * u0), np.nan)
+            k = 0
+            for name, n in meta['counts']:
+                cp[name] = vals[k:k + n]
+                k += n
+        return dict(field=fld, solid=solid, meta=meta, targets=RUN['targets'], cp=cp)
+
+    def _cpu_finalize():
+        tun = RUN['tunnel']
+        return dict(field=tun.field(averaged=True), solid=tun.solid, meta=RUN['meta'], targets=RUN['targets'])
+
+    def _solid_box(solid):
+        if not solid.any():
+            return None
+        zz, yy, xx = np.nonzero(solid)
+        return dict(xmin=int(xx.min()), xmax=int(xx.max()) + 1, ymin=int(yy.min()), ymax=int(yy.max()) + 1,
+                    zmin=int(zz.min()), zmax=int(zz.max()) + 1)
+
+    def _scene_settings():
+        sc = bpy.data.scenes.get(RUN.get('scene', ''))
+        return (sc, sc.slipstream) if sc else (None, None)
+
+    def _tag_redraw():
+        wm = bpy.context.window_manager
+        if not wm:
+            return
+        for win in wm.windows:
+            for area in win.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
+
+    def _publish_numbers(st, res, meta):
+        if not res:
+            return
+        V = meta['speed'] / 3.6
+        qd = 0.5 * lbm.RHO_AIR * V * V
+        A = meta['frontal'] * meta['m_per_cell'] ** 2
+        st.cd, st.cl, st.cs = float(res['cd']), float(res['cl']), float(res['cs'])
+        st.se_cd, st.se_cl = float(res['se'][0]), float(res['se'][1])
+        st.area = A
+        st.drag_n = st.cd * qd * A
+        st.lift_n = st.cl * qd * A
+        st.power_kw = st.drag_n * V / 1000.0
+        if meta.get('cross_cells'):
+            st.blockage = meta['frontal'] / meta['cross_cells']
+        st.cal = meta.get('cal') or 0.0
+        st.has_result = True
+
+    def _record_history(st, meta, fin):
+        import json
+        try:
+            hist = json.loads(st.history or "[]")
+        except ValueError:
+            hist = []
+        hist.append(dict(case=meta.get('case', '?'), engine=st.engine,
+                         quality={'FLUIDX3D': st.quality, 'OPENFOAM': st.of_quality}.get(st.engine, st.resolution), cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
+                         cd=round(st.cd, 4), se=round(st.se_cd, 4), cal=round(st.cal, 4), cl=round(st.cl, 4),
+                         area=round(st.area, 3), drag=round(st.drag_n * (st.cal or 1.0), 1),
+                         power=round(st.power_kw * (st.cal or 1.0), 2), status=fin,
+                         time=time.strftime('%Y-%m-%d %H:%M')))
+        st.history = json.dumps(hist[-50:])
+
+    def _poll_timer():
+        if not RUN:
+            return None
+        sc, st = _scene_settings()
+        info = RUN['info']
+        if st is not None:
+            st.status = info.get('status', '')
+            st.progress = info.get('progress', 0.0)
+            st.rate = info.get('rate', 0.0)
+            st.eta = info.get('eta', -1.0)
+            st.drift = info.get('drift', 0.0)
+            if RUN['kind'] == 'CPU':
+                st.re_sim = RUN['tunnel'].sim_re
+            st.note = info.get('note', st.note)
+            if RUN.get('kind') == 'OF' and info.get('grid_info'):
+                st.grid_info = info['grid_info']
+            if info.get('meta_update') and not RUN.get('meta_applied'):
+                RUN['meta_applied'] = True
+                RUN['meta'].update(info['meta_update'])
+                st.grid_info = info.get('grid_info', st.grid_info)
+                st.re_sim = st.re_real
+                st.wheel_info = info.get('wheel_info', '')
+                if sc is not None:
+                    try:
+                        if st.show_tunnel:
+                            _build_tunnel_box(sc, RUN['meta'])
+                        _build_wheel_markers(sc, RUN['meta'].get('wheel_circles', []))
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+            _publish_numbers(st, info.get('result'), RUN['meta'])
+        _tag_redraw()
+        if 'finished' not in info:
+            return 0.4
+        RUN['thread'].join(timeout=5)
+        fin = info['finished']
+        if fin in ('error', 'cancelled'):
+            if st is not None:
+                st.status = ('error: ' + info.get('error', '?')) if fin == 'error' else 'cancelled'
+                if fin == 'error':
+                    st.note = info.get('error', '')[:600]
+            RUN.clear()
+            _tag_redraw()
+            return None
+        payload = RUN['finalize']()
+        if payload:
+            LAST.clear()
+            LAST.update(payload)
+        if st is not None:
+            st.status = {'steady': 'steady - done', 'not steady': 'finished (not steady)', 'done': 'done',
+                         'stopped': 'stopped early'}.get(fin, fin)
+            st.progress = 1.0 if fin in ('steady', 'done') else st.progress
+            if payload:
+                _publish_numbers(st, info.get('result'), LAST['meta'])
+                _record_history(st, LAST['meta'], fin)
+                try:
+                    build_outputs(sc, st)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    st.status = 'visuals failed: %s' % e
+        RUN.clear()
+        _tag_redraw()
+        return None
+
+    # ------------------------------------------------------------------ output building
+    def _collection(scene):
+        name = _oname(scene, COLL_NAME)
+        coll = bpy.data.collections.get(name)
+        if coll is None:
+            coll = bpy.data.collections.new(name)
+        if coll.name not in scene.collection.children:
+            try:
+                scene.collection.children.link(coll)
+            except RuntimeError:
+                pass
+        return coll
+
+    def _replace_object(scene, name, mesh):
+        old = bpy.data.objects.get(name)
+        if old is not None:
+            old_mesh = old.data
+            bpy.data.objects.remove(old, do_unlink=True)
+            if old_mesh and old_mesh.users == 0 and isinstance(old_mesh, bpy.types.Mesh):
+                bpy.data.meshes.remove(old_mesh)
+        obj = bpy.data.objects.new(name, mesh)
+        _collection(scene).objects.link(obj)
+        return obj
+
+    def _remove_object(name):
+        old = bpy.data.objects.get(name)
+        if old is not None:
+            m = old.data
+            bpy.data.objects.remove(old, do_unlink=True)
+            if m and m.users == 0 and isinstance(m, bpy.types.Mesh):
+                bpy.data.meshes.remove(m)
+
+    def _grid_to_world(meta):
+        return Matrix(np.linalg.inv(meta['M']).tolist())
+
+    def _material(name, builder):
+        mat = bpy.data.materials.get(name)
+        if mat is None:
+            mat = bpy.data.materials.new(name)
+            try:
+                mat.use_nodes = True
+            except Exception:
+                pass
+            builder(mat)
+        return mat
+
+    def _build_line_material(mat):
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new('ShaderNodeOutputMaterial'); out.location = (600, 0)
+        em = nt.nodes.new('ShaderNodeEmission'); em.location = (400, 0)
+        em.inputs['Strength'].default_value = 1.5
+        at = nt.nodes.new('ShaderNodeAttribute'); at.location = (-400, 0)
+        at.attribute_name = 'speed'
+        mr = nt.nodes.new('ShaderNodeMapRange'); mr.location = (-200, 0)
+        mr.inputs['From Max'].default_value = 1.6
+        cr = nt.nodes.new('ShaderNodeValToRGB'); cr.location = (50, 0)
+        _set_ramp(cr.color_ramp, fields.RAIN)
+        nt.links.new(at.outputs['Fac'], mr.inputs['Value'])
+        nt.links.new(mr.outputs['Result'], cr.inputs['Fac'])
+        nt.links.new(cr.outputs['Color'], em.inputs['Color'])
+        nt.links.new(em.outputs['Emission'], out.inputs['Surface'])
+
+    def _build_attr_material(mat):
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new('ShaderNodeOutputMaterial'); out.location = (400, 0)
+        em = nt.nodes.new('ShaderNodeEmission'); em.location = (200, 0)
+        ca = nt.nodes.new('ShaderNodeVertexColor'); ca.location = (0, 0)
+        ca.layer_name = 'Slipstream'
+        nt.links.new(ca.outputs['Color'], em.inputs['Color'])
+        nt.links.new(em.outputs['Emission'], out.inputs['Surface'])
+        mat.use_backface_culling = False
+
+    def _set_ramp(ramp, stops):
+        el = ramp.elements
+        while len(el) > 1:
+            el.remove(el[-1])
+        cols = fields.srgb_to_linear(np.asarray(stops) / 255.0)
+        n = len(stops)
+        el[0].position = 0.0
+        el[0].color = (*cols[0], 1.0)
+        for k in range(1, n):
+            e = el.new(k / (n - 1))
+            e.color = (*cols[k], 1.0)
+
+    def _tube_group():
+        name = "Slipstream Tubes"
+        ng = bpy.data.node_groups.get(name)
+        if ng is not None:
+            return ng
+        ng = bpy.data.node_groups.new(name, 'GeometryNodeTree')
+        ng.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+        r = ng.interface.new_socket("Radius", in_out='INPUT', socket_type='NodeSocketFloat')
+        r.default_value = 0.12
+        r.min_value = 0.0
+        ng.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+        N = ng.nodes
+        gi = N.new('NodeGroupInput'); gi.location = (-600, 0)
+        go = N.new('NodeGroupOutput'); go.location = (400, 0)
+        m2c = N.new('GeometryNodeMeshToCurve'); m2c.location = (-400, 0)
+        circ = N.new('GeometryNodeCurvePrimitiveCircle'); circ.location = (-200, -200)
+        circ.inputs['Resolution'].default_value = 6
+        c2m = N.new('GeometryNodeCurveToMesh'); c2m.location = (100, 0)
+        # mesh -> curve drops materials, so put the streamline material back on the tubes
+        sm = N.new('GeometryNodeSetMaterial'); sm.location = (250, 0)
+        sm.inputs['Material'].default_value = _material("Slipstream Streamlines", _build_line_material)
+        L = ng.links
+        L.new(gi.outputs[0], m2c.inputs['Mesh'])
+        # the profile circle carries the radius itself (Curve to Mesh's use of curve radius differs between versions)
+        L.new(gi.outputs[1], circ.inputs['Radius'])
+        L.new(m2c.outputs['Curve'], c2m.inputs['Curve'])
+        L.new(circ.outputs['Curve'], c2m.inputs['Profile Curve'])
+        L.new(c2m.outputs['Mesh'], sm.inputs['Geometry'])
+        L.new(sm.outputs['Geometry'], go.inputs[0])
+        return ng
+
+    def _build_tunnel_box(scene, meta):
+        W, H, D = meta['dims']
+        me = bpy.data.meshes.new("Slipstream Tunnel")
+        v = [(x, y, z) for z in (0, D) for y in (0, H) for x in (0, W)]
+        e = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+        me.from_pydata(v, e, [])
+        obj = _replace_object(scene, _oname(scene, "Slipstream Tunnel"), me)
+        obj.matrix_world = _grid_to_world(meta)
+        obj.hide_render = True
+        obj.hide_select = True
+        return obj
+
+    def _build_wheel_markers(scene, circles, seg=32):
+        """Wire cylinders on the detected wheels (circles in tunnel metres), placed in world space."""
+        name = _oname(scene, "Slipstream Wheels")
+        if not circles:
+            _remove_object(name)
+            return None
+        job = RUN.get('job', {})
+        R, mpu = RUN['meta']['R_full'], job.get('mpu', 1.0)
+        verts, edges = [], []
+        a = np.linspace(0.0, 2.0 * np.pi, seg, endpoint=False)
+        for w in circles:
+            cx, cy, _ = w['c']
+            for k, z in enumerate((w['z0'], w['z1'])):
+                b = len(verts)
+                verts += [(cx + w['r'] * np.cos(t), cy + w['r'] * np.sin(t), z) for t in a]
+                edges += [(b + i, b + (i + 1) % seg) for i in range(seg)]
+                if k:
+                    edges += [(b - seg + i, b + i) for i in range(0, seg, seg // 8)]
+            b = len(verts)
+            verts += [(cx, cy, w['z0']), (cx, cy, w['z1'])]
+            edges.append((b, b + 1))
+        Wv = (np.array(verts) / mpu) @ R  # tunnel metres -> world
+        me = bpy.data.meshes.new("Slipstream Wheels")
+        me.from_pydata([tuple(v) for v in Wv], edges, [])
+        obj = _replace_object(scene, name, me)
+        obj.hide_render = True
+        obj.hide_select = True
+        obj.show_in_front = True
+        return obj
+
+    def _build_streamlines(scene, st, fld, solid, meta):
+        W, H, D = meta['dims']
+        seeds = fields.rake(meta['box'], W, H, D, st.lines_y, st.lines_z)
+        lines = fields.trace_streamlines(fld, solid, seeds)
+        verts, edges, spd = [], [], []
+        base = 0
+        for P, S in lines:
+            n = len(P)
+            verts.append(P)
+            spd.append(S / meta['u0'])
+            idx = np.arange(base, base + n - 1)
+            edges.append(np.stack([idx, idx + 1], axis=1))
+            base += n
+        me = bpy.data.meshes.new("Slipstream Streamlines")
+        if verts:
+            V = np.concatenate(verts)
+            E = np.concatenate(edges)
+            me.vertices.add(len(V))
+            me.vertices.foreach_set('co', V.astype(np.float32).ravel())
+            me.edges.add(len(E))
+            me.edges.foreach_set('vertices', E.astype(np.int32).ravel())
+            me.update()
+            a = me.attributes.new('speed', 'FLOAT', 'POINT')
+            a.data.foreach_set('value', np.concatenate(spd).astype(np.float32))
+        obj = _replace_object(scene, _oname(scene, "Slipstream Streamlines"), me)
+        obj.matrix_world = _grid_to_world(meta)
+        me.materials.append(_material("Slipstream Streamlines", _build_line_material))
+        if st.line_radius > 0:
+            mod = obj.modifiers.new("Tubes", 'NODES')
+            mod.node_group = _tube_group()
+            for item in mod.node_group.interface.items_tree:
+                if getattr(item, 'in_out', '') == 'INPUT' and item.name == 'Radius':
+                    item.default_value = st.line_radius
+                    try:  # per-modifier value (Blender 4.x); Blender 5 uses the group default above
+                        mod[item.identifier] = st.line_radius
+                    except (TypeError, KeyError):
+                        pass
+        return obj
+
+    def _build_slice(scene, st, fld, solid, meta):
+        W, H, D = meta['dims']
+        axis = st.slice_axis
+        rows = H if axis == 'SIDE' else D
+        across = D if axis == 'SIDE' else H
+        k = min(across - 1, int(st.slice_pos * across))
+        vals, S = fields.slice_values(fld, solid, axis, k, st.slice_mode, meta['u0'])
+        vals = fields.fill_solid_2d(vals, S)  # no cut-out: the body hides the filled part, no stair-step gap
+        if st.slice_mode == 'SPEED':
+            col = fields.ramp((vals / 1.6).ravel())
+        elif st.slice_mode == 'PRESSURE':
+            col = fields.ramp(((vals + 1.5) / 2.5).ravel())
+        else:
+            col = fields.ramp((0.5 + vals * 2.4).ravel(), fields.SWIRL)
+        xs = np.arange(W) + 0.5
+        rs = np.arange(rows) + 0.5
+        X, Rr = np.meshgrid(xs, rs)  # (rows, W)
+        if axis == 'SIDE':
+            V = np.stack([X, Rr, np.full_like(X, k + 0.5)], axis=-1)
+        else:
+            V = np.stack([X, np.full_like(X, k + 0.5), Rr], axis=-1)
+        V = V.reshape(-1, 3)
+        idx = np.arange(rows * W).reshape(rows, W)
+        a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
+        Fc = np.stack([a.ravel(), b.ravel(), c.ravel(), d.ravel()], axis=1)  # the full plane
+        me = bpy.data.meshes.new("Slipstream Slice")
+        me.vertices.add(len(V))
+        me.vertices.foreach_set('co', V.astype(np.float32).ravel())
+        me.loops.add(Fc.size)
+        me.loops.foreach_set('vertex_index', Fc.astype(np.int32).ravel())
+        me.polygons.add(len(Fc))
+        me.polygons.foreach_set('loop_start', (np.arange(len(Fc)) * 4).astype(np.int32))
+        me.update()
+        lin = fields.srgb_to_linear(col)
+        ca = me.color_attributes.new('Slipstream', 'FLOAT_COLOR', 'POINT')
+        ca.data.foreach_set('color', np.concatenate([lin, np.ones((len(lin), 1))], axis=1).astype(np.float32).ravel())
+        va = me.attributes.new('slipstream_value', 'FLOAT', 'POINT')
+        va.data.foreach_set('value', np.nan_to_num(vals.ravel()).astype(np.float32))
+        me.color_attributes.active_color = ca
+        obj = _replace_object(scene, _oname(scene, "Slipstream Slice"), me)
+        obj.matrix_world = _grid_to_world(meta)
+        me.materials.append(_material("Slipstream Slice", _build_attr_material))
+        return obj
+
+    def _paint_pressure(fld, solid, meta, objs, measured=None):
+        M = meta['M']
+        Rg = meta['R_full']
+        measured = measured or {}
+        for obj in objs:
+            me = obj.data
+            nv = len(me.vertices)
+            if nv == 0:
+                continue
+            pre = measured.get(obj.name)
+            if pre is not None and len(pre) == nv:  # Cp measured at every vertex (FluidX3D probes, OpenFOAM surface)
+                _write_cp(me, pre)
+                continue
+            if fld is None:
+                continue
+            co = np.empty(nv * 3, dtype=np.float64)
+            me.vertices.foreach_get('co', co)
+            co = co.reshape(-1, 3)
+            nrm = np.empty(nv * 3, dtype=np.float64)
+            try:
+                me.vertex_normals.foreach_get('vector', nrm)
+            except AttributeError:
+                me.vertices.foreach_get('normal', nrm)
+            nrm = nrm.reshape(-1, 3)
+            mw = np.array(obj.matrix_world)
+            wco = co @ mw[:3, :3].T + mw[:3, 3]
+            nmat = np.linalg.inv(mw[:3, :3]).T
+            wn = nrm @ nmat.T
+            g = wco @ M[:3, :3].T + M[:3, 3]
+            gn = wn @ Rg.T
+            cp = fields.surface_cp(fld, solid, g, gn, meta['u0'])
+            _write_cp(me, cp)
+
+    def _write_cp(me, cp):
+        """Store Cp as a colour attribute (red = high pressure, blue = suction; grey = no reading) and a float."""
+        nv = len(me.vertices)
+        cp = np.asarray(cp, dtype=np.float64)
+        bad = ~np.isfinite(cp)
+        col = fields.srgb_to_linear(fields.ramp((np.nan_to_num(cp) + 1.5) / 2.5))
+        col[bad] = 0.35
+        name = 'Slipstream Cp'
+        if name in me.color_attributes:
+            me.color_attributes.remove(me.color_attributes[name])
+        ca = me.color_attributes.new(name, 'FLOAT_COLOR', 'POINT')
+        ca.data.foreach_set('color', np.concatenate([col, np.ones((nv, 1))], axis=1).astype(np.float32).ravel())
+        me.color_attributes.active_color = ca
+        if 'slipstream_cp' in me.attributes:
+            me.attributes.remove(me.attributes['slipstream_cp'])
+        a = me.attributes.new('slipstream_cp', 'FLOAT', 'POINT')
+        a.data.foreach_set('value', np.nan_to_num(cp).astype(np.float32))
+        me.update()
+
+    def build_outputs(scene, st):
+        if not LAST:
+            return
+        fld, solid, meta = LAST['field'], LAST['solid'], LAST['meta']
+        errors = []
+
+        def attempt(label, fn, *a):
+            try:
+                fn(*a)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                errors.append("%s: %s" % (label, e))
+
+        if st.show_tunnel:
+            attempt("tunnel", _build_tunnel_box, scene, meta)
+        else:
+            _remove_object(_oname(scene, "Slipstream Tunnel"))
+        if fld is None:  # OpenFOAM run without a sampled flow grid
+            _remove_object(_oname(scene, "Slipstream Streamlines"))
+            _remove_object(_oname(scene, "Slipstream Slice"))
+        elif st.make_lines and meta.get('box'):
+            attempt("streamlines", _build_streamlines, scene, st, fld, solid, meta)
+        else:
+            _remove_object(_oname(scene, "Slipstream Streamlines"))
+        if st.make_slice and fld is not None:
+            attempt("slice", _build_slice, scene, st, fld, solid, meta)
+        elif fld is not None:
+            _remove_object(_oname(scene, "Slipstream Slice"))
+        if st.make_pressure:
+            objs = [bpy.data.objects.get(n) for n in LAST.get('targets', [])]
+            attempt("pressure", _paint_pressure, fld, solid, meta,
+                    [o for o in objs if o is not None and o.type == 'MESH'], LAST.get('cp'))
+        if errors:
+            raise RuntimeError("; ".join(errors))
+        if st.make_pressure:
+            # show colour attributes in Solid shading
+            for win in bpy.context.window_manager.windows:
+                for area in win.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        for sp in area.spaces:
+                            if sp.type == 'VIEW_3D' and sp.shading.type == 'SOLID':
+                                sp.shading.color_type = 'VERTEX'
+
+    # ------------------------------------------------------------------ operators
+    class SLIPSTREAM_OT_run(bpy.types.Operator):
+        bl_idname = "slipstream.run"
+        bl_label = "Run Wind Tunnel"
+        bl_description = "Voxelize the selected meshes and run the air simulation in the background"
+
+        @classmethod
+        def poll(cls, context):
+            return not RUN and bool(_targets(context))
+
+        def execute(self, context):
+            st = context.scene.slipstream
+            objs = _targets(context)
+            dg = context.evaluated_depsgraph_get()
+            parts = [t for t in (_object_triangles(o, dg) for o in objs) if len(t)]
+            if not parts:
+                self.report({'ERROR'}, "Selected meshes have no faces")
+                return {'CANCELLED'}
+            R_axes, R_full = _rotation(st)
+            allT = np.concatenate(parts)
+            ext_axes = (allT.reshape(-1, 3) @ R_axes.T)
+            world_len = float(ext_axes[:, 0].max() - ext_axes[:, 0].min())
+            unit = context.scene.unit_settings.scale_length or 1.0
+            real_len = st.real_length * unit if st.real_length > 0 else world_len * unit
+            st.has_result = False
+            st.note = ""
+            st.drift = 0.0
+            st.eta = -1.0
+            st.re_real = st.speed / 3.6 * real_len / lbm.NU_AIR
+            st.status = 'starting'
+            st.progress = 0.0
+            RUN.clear()
+            RUN.update(info={}, stop=False, scene=context.scene.name, targets=[o.name for o in objs],
+                       case=_case_name(objs, context.scene))
+            if st.engine == 'FLUIDX3D':
+                ok = self._start_fx(context, st, objs, parts, allT, R_full, real_len / world_len, unit)
+            elif st.engine == 'OPENFOAM':
+                ok = self._start_of(context, st, objs, allT, R_full, real_len / world_len, unit)
+            else:
+                ok = self._start_cpu(context, st, parts, allT, R_full, world_len, real_len)
+            if not ok:
+                RUN.clear()
+                return {'CANCELLED'}
+            # show the tunnel right away so the placement can be checked (OpenFOAM: once the geometry is prepared)
+            if st.show_tunnel and 'dims' in RUN['meta']:
+                _build_tunnel_box(context.scene, RUN['meta'])
+            th = threading.Thread(target=RUN['target'], args=(RUN,), daemon=True)
+            RUN['thread'] = th
+            th.start()
+            bpy.app.timers.register(_poll_timer, first_interval=0.3)
+            return {'FINISHED'}
+
+        def _start_cpu(self, context, st, parts, allT, R_full, world_len, real_len):
+            W, H, D = lbm.RESOLUTIONS[st.resolution]
+            G, M, s = voxel.place_triangles(allT, R_full, W, H, D, size=st.size, height=st.height)
+            gparts, k = [], 0
+            for p in parts:
+                gparts.append(G[k:k + len(p)])
+                k += len(p)
+            t0 = time.time()
+            solid, links, frontal, box = voxel.voxelize(gparts, W, H, D, keep_thin=st.keep_thin)
+            if box is None:
+                self.report({'ERROR'}, "The model did not produce any solid cells (too thin or too small?)")
+                return False
+            m_per_cell = real_len / (s * world_len)
+            ref_cells = s * float(np.ptp((allT.reshape(-1, 3) @ R_full.T)[:, 0]))
+            tun = lbm.Tunnel(W, H, D, solid, links, frontal, ref_cells, lbm.scaled_reynolds(min(200.0, max(10.0, st.speed))),
+                             ground=(st.ground == 'MOVING'))
+            judge = lbm.Judge(W, precise=st.precise)
+            st.note = "Voxelized %d cells in %.1fs, %d wall links." % (int(solid.sum()), time.time() - t0, tun.n_links)
+            st.blockage = frontal / (H * D)
+            st.re_sim = tun.sim_re
+            st.grid_info = "%d x %d x %d cells (CPU preview)" % (W, H, D)
+            RUN.update(kind='CPU', tunnel=tun, judge=judge, target=_worker, finalize=_cpu_finalize,
+                       meta=dict(M=M, R_full=R_full, dims=(W, H, D), u0=tun.u0, box=box, frontal=frontal,
+                                 m_per_cell=m_per_cell, speed=st.speed, case=RUN['case']))
+            return True
+
+        def _start_of(self, context, st, objs, allT, R_full, mpu, unit):
+            T = (allT.reshape(-1, 3) @ R_full.T * mpu).reshape(-1, 3, 3)  # tunnel axes, metres
+            Pw, Nw, counts = _vertex_probes(objs)
+            base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+            name = of_backend.re.sub(r'[^A-Za-z0-9_.-]+', '_', RUN['case'])[:60] or 'case'
+            st.case_dir = os.path.join(base, 'SlipstreamAero', 'openfoam', name)
+            st.grid_info = ""
+            st.wheel_info = ""
+            st.re_sim = st.re_real
+            _remove_object(_oname(context.scene, "Slipstream Wheels"))
+            job = dict(T=T, speed=st.speed, quality=st.of_quality, ground=st.ground, spin=st.spin_wheels,
+                       cores=st.of_cores, gap=st.gap * unit, skin=st.of_skin, name=name, case_dir=st.case_dir,
+                       R_full=R_full, mpu=mpu)
+            meta = dict(R_full=R_full, speed=st.speed, case=RUN['case'], probes=Pw, counts=counts, frontal=1,
+                        m_per_cell=1.0, u0=0.1, box=None, cal=0.0, cells_along=0)
+            RUN.update(kind='OF', job=job, target=_of_worker, finalize=_of_finalize, meta=meta)
+            return True
+
+        def _start_fx(self, context, st, objs, parts, allT, R_full, mpu, unit):
+            prefs = _prefs()
+            fx_dir = bpy.path.abspath(prefs.fx_dir) if prefs and prefs.fx_dir else fx_backend.default_install_dir()
+            fx_dir = os.path.normpath(fx_dir)
+            precision = prefs.precision if prefs else 'FP16S'
+            P = allT.reshape(-1, 3) @ R_full.T  # tunnel axes, world units
+            mn, mx = P.min(0), P.max(0)
+            plan = fx_backend.Plan(mx - mn, mpu, st.speed, _vram_budget(), st.quality, st.tunnel, st.ground,
+                                   st.gap * unit, precision)
+            s, t = plan.placement(mn, mx)
+            M = np.eye(4)
+            M[:3, :3] = s * R_full
+            M[:3, 3] = t
+            G = (P * s + t).reshape(-1, 3, 3)
+            Pw, Nw, counts = _vertex_probes(objs)
+            Pg = Pw @ M[:3, :3].T + M[:3, 3]
+            Ng = Nw @ R_full.T
+            Ng /= np.maximum(np.linalg.norm(Ng, axis=1), 1e-12)[:, None]
+            st.re_sim = plan.re
+            st.blockage = plan.blockage
+            st.grid_info = plan.summary()
+            cal, cal_note = fx_backend.calibration(st.calibration, plan.L_cells)
+            notes = []
+            if plan.reduced and plan.L_cells < 0.98 * fx_backend.QUALITY[st.quality].get('cells', plan.L_cells):
+                notes.append("The %s grid does not fit the GPU memory budget, so it was coarsened to %d cells "
+                             "along the model." % (st.quality.title(), round(plan.L_cells)))
+            if cal_note:
+                notes.append(cal_note)
+            st.note = " ".join(notes)
+            st.case_dir = os.path.join(fx_dir, 'slipstream_case')
+            meta = dict(M=M, R_full=R_full, dims=(plan.W, plan.H, plan.D), u0=plan.lbm_u, box=None, frontal=1,
+                        m_per_cell=plan.dx, speed=st.speed, plan=plan, counts=counts, cross_cells=plan.H * plan.D,
+                        cal=cal, case=RUN['case'], cells_along=plan.L_cells)
+            job = dict(fx_dir=fx_dir, precision=precision, plan=plan, case_dir=st.case_dir, G=G, probes=Pg, normals=Ng,
+                       note=st.note)
+            RUN.update(kind='FX', job=job, target=_fx_worker, finalize=_fx_finalize, meta=meta)
+            return True
+
+    class SLIPSTREAM_OT_check_openfoam(bpy.types.Operator):
+        bl_idname = "slipstream.check_openfoam"
+        bl_label = "Check OpenFOAM"
+        bl_description = "Look for OpenFOAM in WSL (takes a few seconds the first time WSL starts)"
+
+        def execute(self, context):
+            st = context.scene.slipstream
+            env = of_backend.find_openfoam()
+            if 'error' in env:
+                st.of_env = env['error'] + " " + env['help']
+                self.report({'WARNING'}, env['error'])
+            else:
+                st.of_env = "Found OpenFOAM v%s in WSL '%s': %d logical processors, %d GB memory." % (
+                    env['version'], env['distro'], env['cores'], env['mem_gb'])
+                self.report({'INFO'}, st.of_env)
+            return {'FINISHED'}
+
+    class SLIPSTREAM_OT_stop(bpy.types.Operator):
+        bl_idname = "slipstream.stop"
+        bl_label = "Stop"
+        bl_description = "Stop the simulation and build visuals from the flow so far"
+
+        @classmethod
+        def poll(cls, context):
+            return bool(RUN)
+
+        def execute(self, context):
+            RUN['stop'] = True
+            return {'FINISHED'}
+
+    class SLIPSTREAM_OT_update(bpy.types.Operator):
+        bl_idname = "slipstream.update_visuals"
+        bl_label = "Update Visuals"
+        bl_description = "Rebuild streamlines, slice and surface colours from the last run (e.g. after moving the slice)"
+
+        @classmethod
+        def poll(cls, context):
+            return bool(LAST) and not RUN
+
+        def execute(self, context):
+            build_outputs(context.scene, context.scene.slipstream)
+            return {'FINISHED'}
+
+    class SLIPSTREAM_OT_clear(bpy.types.Operator):
+        bl_idname = "slipstream.clear"
+        bl_label = "Clear Results"
+        bl_description = "Delete the Slipstream objects (surface colour attributes stay on the meshes)"
+
+        def execute(self, context):
+            for n in [_oname(context.scene, b) for b in OUTPUT_NAMES] + list(OUTPUT_NAMES):
+                _remove_object(n)
+            return {'FINISHED'}
+
+    class SLIPSTREAM_OT_reset(bpy.types.Operator):
+        bl_idname = "slipstream.reset"
+        bl_label = "Reset"
+        bl_description = ("Stop any run, clear the results and put every Slipstream setting back to its default "
+                          "(Slipstream objects in the scene are kept; use the bin button in Visuals to delete them)")
+
+        def invoke(self, context, event):
+            return context.window_manager.invoke_confirm(self, event)
+
+        def execute(self, context):
+            _abort_run(kill=True)
+            LAST.clear()
+            st = context.scene.slipstream
+            for p in st.bl_rna.properties:
+                if p.identifier != 'rna_type':
+                    st.property_unset(p.identifier)
+            _tag_redraw()
+            return {'FINISHED'}
+
+    # ------------------------------------------------------------------ panels
+    def _sig2(v):
+        if not math.isfinite(v):
+            return '-'
+        if abs(v) < 1e-9:
+            return '0'
+        if abs(v) >= 100:
+            return '{:,.0f}'.format(float('%.2g' % v))
+        return ('%#.2g' % v).rstrip('.')  # keep the 2nd significant figure: 2.0, not 2
+
+    def _fmt_n(f):
+        return ('%s kN' % _sig2(f / 1000)) if abs(f) >= 1000 else ('%s N' % _sig2(f))
+
+    class SLIPSTREAM_PT_main(bpy.types.Panel):
+        bl_space_type = 'VIEW_3D'
+        bl_region_type = 'UI'
+        bl_category = "Slipstream"
+        bl_label = "Wind Tunnel"
+
+        def draw(self, context):
+            st = context.scene.slipstream
+            L = self.layout
+            L.prop(st, "engine", text="")
+            fx = st.engine == 'FLUIDX3D'
+            of = st.engine == 'OPENFOAM'
+            col = L.column(align=True)
+            col.prop(st, "forward_axis")
+            col.prop(st, "speed", text="Air Speed km/h")
+            col.prop(st, "real_length")
+            L.separator()
+            col = L.column(align=True)
+            if fx:
+                col.prop(st, "quality")
+                col.prop(st, "tunnel")
+                col.prop(st, "ground")
+                sub = col.column(align=True)
+                sub.active = st.ground != 'NONE'
+                sub.prop(st, "gap")
+                col.prop(st, "calibration")
+            elif of:
+                col.prop(st, "of_quality")
+                col.prop(st, "ground")
+                sub = col.column(align=True)
+                sub.active = st.ground != 'NONE'
+                sub.prop(st, "gap")
+                sub = col.column(align=True)
+                sub.active = st.ground == 'MOVING'
+                sub.prop(st, "spin_wheels")
+                col.prop(st, "of_skin")
+                col.prop(st, "of_cores")
+                r = L.row()
+                r.operator("slipstream.check_openfoam", icon='CONSOLE')
+                if st.of_env:
+                    box = L.box()
+                    for line in _wrap(st.of_env, _chars(context))[:10]:
+                        box.label(text=line)
+            else:
+                col.prop(st, "resolution")
+                col.prop(st, "size", slider=True)
+                col.prop(st, "height", slider=True)
+                col.prop(st, "ground")
+            col = L.column(align=True)
+            col.prop(st, "yaw")
+            col.prop(st, "pitch")
+            if st.engine == 'CPU':
+                row = L.row(align=True)
+                row.prop(st, "keep_thin", toggle=True)
+                row.prop(st, "precise", toggle=True)
+            L.separator()
+            if RUN:
+                L.prop(st, "progress", text=st.status or "running", slider=True)
+                parts = []
+                if st.rate:
+                    parts.append(("%.0f M cell updates/s" if st.rate >= 100 else "%.1f M cells/s") % st.rate)
+                if st.eta > 0:
+                    parts.append("%d:%02d left" % (int(st.eta) // 60, int(st.eta) % 60))
+                if parts:
+                    L.label(text="  ·  ".join(parts))
+                L.operator("slipstream.stop", icon='CANCEL', text="Stop (keep results so far)")
+            else:
+                n = len(_targets(context))
+                r = L.row(align=True)
+                r.scale_y = 1.3
+                r.operator("slipstream.run", icon='PLAY',
+                           text="Run on %d object%s" % (n, '' if n == 1 else 's') if n else "Select a mesh")
+                r.operator("slipstream.reset", icon='LOOP_BACK', text="Reset")
+                if st.status:
+                    L.label(text=st.status)
+            if st.grid_info:
+                L.label(text=st.grid_info, icon='MESH_GRID')
+            if st.note:
+                box = L.box()
+                for line in _wrap(st.note, _chars(context))[:12]:
+                    box.label(text=line)
+            if (of or fx) and RUN and RUN.get('info', {}).get('last_log') and (of or st.status.startswith(('getting', 'compiling'))):
+                L.label(text=RUN['info']['last_log'][:60], icon='CONSOLE')
+
+    class SLIPSTREAM_PT_results(bpy.types.Panel):
+        bl_space_type = 'VIEW_3D'
+        bl_region_type = 'UI'
+        bl_category = "Slipstream"
+        bl_label = "Results"
+        bl_parent_id = "SLIPSTREAM_PT_main"
+
+        def draw(self, context):
+            st = context.scene.slipstream
+            L = self.layout
+            if not st.has_result:
+                L.label(text={'FLUIDX3D': "Numbers appear once the averaging starts",
+                              'OPENFOAM': "Numbers appear while OpenFOAM solves"}.get(st.engine,
+                                                                                  "Numbers appear once the wake has formed"))
+                if st.blockage:
+                    L.label(text="Blockage %d%%%s" % (round(st.blockage * 100), "  (high: lower the scale)" if st.blockage > 0.1 else ""))
+                return
+            col = L.column(align=True)
+
+            def row(label, value):
+                sp = col.split(factor=0.5)
+                sp.label(text=label)
+                sp.label(text=value)
+
+            # coefficients are dimensionless (no unit); forces and power carry units
+            if st.engine == 'FLUIDX3D' and st.cal > 0:
+                r = col.split(factor=0.5)
+                r.label(text="Calibrated Cd")
+                r.label(text="≈ %s" % _sig2(st.cd * st.cal), icon='CHECKMARK')
+                row("Calibrated drag", "%s · %s kW" % (_fmt_n(st.drag_n * st.cal), _sig2(st.power_kw * st.cal)))
+                col.separator()
+            row("Drag coeff. Cd" + (" (raw)" if st.engine == 'FLUIDX3D' and st.cal > 0 else ""),
+                "%s ± %s" % (_sig2(st.cd), '%.1g' % st.se_cd))
+            row(("Downforce" if st.cl < 0 else "Lift") + " coeff. Cl", "%s ± %s" % (_sig2(st.cl), '%.1g' % st.se_cl))
+            row("Side coeff. Cs", _sig2(st.cs))
+            col.separator()
+            row("Frontal area", "%s m²" % _sig2(st.area))
+            if st.engine == 'OPENFOAM' and st.wheel_info:
+                row("Wheels", st.wheel_info)
+            row("Drag force", _fmt_n(st.drag_n))
+            row("Drag power", "%s kW" % _sig2(st.power_kw))
+            row("Downforce" if st.lift_n < 0 else "Lift force", _fmt_n(abs(st.lift_n)))
+            col.separator()
+            if st.engine == 'OPENFOAM':
+                row("Reynolds", "%s (full scale)" % _sig_k(st.re_real))
+            else:
+                row("Reynolds", "%s (sim %s)" % (_sig_k(st.re_real), _sig_k(st.re_sim)))
+            row("Blockage", "%d %%" % round(st.blockage * 100))
+            if st.drift > 0:
+                row("Settled", ("yes (%.1f%% drift)" if st.drift < 0.02 else "not yet (%.0f%% drift)") % (st.drift * 100))
+            box = L.box()
+            if st.engine == 'FLUIDX3D':
+                msg = ("FluidX3D LES at the real Reynolds number, without a wall model: raw drag reads about 2x "
+                       "high. 'Calibrated' scales it by a reference test at this quality (Car: DrivAer car; Bluff "
+                       "body: Ahmed body); use Standard or Fine. Lift and pressure colours are uncalibrated. "
+                       "Compare designs at the same settings.")
+            elif st.engine == 'OPENFOAM':
+                msg = ("OpenFOAM steady RANS (k-omega SST, wall functions) at full scale: Cd is used as computed, "
+                       "no calibration. Well-meshed detailed car models typically land within a few percent of the "
+                       "wind tunnel; game models add their own error (missing underbody or grille detail).")
+            else:
+                msg = ("Quick CPU preview at a scaled-down Reynolds number: simple shapes read about 25% low to "
+                       "18% high, car-like shapes 2-3x (or more) too high. Use it for flow pictures.")
+            for line in _wrap(msg, _chars(context)):
+                box.label(text=line)
+
+            # short explanation of each value, folded away by default
+            hr = L.row()
+            hr.alignment = 'LEFT'
+            hr.prop(st, "show_help", icon='TRIA_DOWN' if st.show_help else 'TRIA_RIGHT', emboss=False)
+            if st.show_help:
+                hb = L.box()
+                items = {'FLUIDX3D': RESULT_HELP_FX, 'OPENFOAM': RESULT_HELP_OF}.get(st.engine, RESULT_HELP_CPU)
+                for i, (title, text) in enumerate(items):
+                    if i:
+                        hb.separator(factor=0.4)
+                    hb.label(text=title, icon='DOT')
+                    c = hb.column(align=True)
+                    c.scale_y = 0.8
+                    for line in _wrap(text, _chars(context) - 3):
+                        c.label(text="   " + line)
+
+    class SLIPSTREAM_OT_clear_history(bpy.types.Operator):
+        bl_idname = "slipstream.clear_history"
+        bl_label = "Clear History"
+        bl_description = "Forget the list of earlier runs (results on the objects stay)"
+
+        def invoke(self, context, event):
+            return context.window_manager.invoke_confirm(self, event)
+
+        def execute(self, context):
+            context.scene.slipstream.history = "[]"
+            return {'FINISHED'}
+
+    class SLIPSTREAM_PT_history(bpy.types.Panel):
+        bl_space_type = 'VIEW_3D'
+        bl_region_type = 'UI'
+        bl_category = "Slipstream"
+        bl_label = "Compare Runs"
+        bl_parent_id = "SLIPSTREAM_PT_main"
+        bl_options = {'DEFAULT_CLOSED'}
+
+        def draw(self, context):
+            import json
+            st = context.scene.slipstream
+            L = self.layout
+            try:
+                hist = json.loads(st.history or "[]")
+            except ValueError:
+                hist = []
+            if not hist:
+                L.label(text="Finished runs are listed here")
+                return
+            col = L.column(align=True)
+            hdr = col.split(factor=0.38)
+            hdr.label(text="Model")
+            r = hdr.split(factor=0.36)
+            r.label(text="Quality")
+            r.label(text="Cd cal. (raw)")
+            for h in reversed(hist[-12:]):
+                row = col.split(factor=0.38)
+                row.label(text=h.get('case', '?')[:18])
+                r = row.split(factor=0.36)
+                q = str(h.get('quality', '')).title()
+                if h.get('engine') == 'OPENFOAM':
+                    q = "OF " + {'Standard': 'Std'}.get(q, q)
+                r.label(text=q[:8])
+                cd, cal = h.get('cd', 0.0), h.get('cal', 0.0)
+                if h.get('engine') == 'OPENFOAM':
+                    r.label(text="%.3f" % cd)
+                else:
+                    r.label(text=("%.3f (%.2f)" % (cd * cal, cd)) if cal else ("- (%.2f)" % cd))
+            if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
+                L.label(text="OF = OpenFOAM: Cd needs no calibration")
+            L.operator("slipstream.clear_history", icon='TRASH')
+
+    class SLIPSTREAM_PT_visuals(bpy.types.Panel):
+        bl_space_type = 'VIEW_3D'
+        bl_region_type = 'UI'
+        bl_category = "Slipstream"
+        bl_label = "Visuals"
+        bl_parent_id = "SLIPSTREAM_PT_main"
+        bl_options = {'DEFAULT_CLOSED'}
+
+        def draw(self, context):
+            st = context.scene.slipstream
+            L = self.layout
+            L.prop(st, "make_lines")
+            sub = L.column(align=True)
+            sub.active = st.make_lines
+            row = sub.row(align=True)
+            row.prop(st, "lines_y")
+            row.prop(st, "lines_z")
+            sub.prop(st, "line_radius")
+            L.prop(st, "make_pressure")
+            L.prop(st, "make_slice")
+            sub = L.column(align=True)
+            sub.active = st.make_slice
+            sub.row().prop(st, "slice_axis", expand=True)
+            sub.prop(st, "slice_mode")
+            sub.prop(st, "slice_pos", slider=True)
+            L.prop(st, "show_tunnel")
+            row = L.row(align=True)
+            row.operator("slipstream.update_visuals", icon='FILE_REFRESH')
+            row.operator("slipstream.clear", icon='TRASH', text="")
+
+    def _sig_k(v):
+        return ('%.1f M' % (v / 1e6)) if v >= 1e6 else ('%d k' % round(v / 1e3)) if v >= 1e3 else '%d' % round(v)
+
+    def _chars(context, inset=60):
+        """Characters that fit on one label line in the current sidebar (box padding included)."""
+        try:
+            scale = context.preferences.system.ui_scale or 1.0
+            width = context.region.width
+        except AttributeError:
+            return 46
+        return max(18, int((width - inset * scale) / (6.0 * scale)))
+
+    def _wrap(text, n):
+        out, line = [], ''
+        for w in text.split():
+            if len(line) + len(w) + 1 > n:
+                out.append(line)
+                line = w
+            else:
+                line = (line + ' ' + w).strip()
+        if line:
+            out.append(line)
+        return out
+
+    @bpy.app.handlers.persistent
+    def _on_load(_):
+        _abort_run(kill=True)
+        LAST.clear()
+
+    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
+               SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)
+
+    def register():
+        for c in CLASSES:
+            bpy.utils.register_class(c)
+        bpy.types.Scene.slipstream = PointerProperty(type=SlipstreamSettings)
+        bpy.app.handlers.load_pre.append(_on_load)
+
+    def unregister():
+        _abort_run(kill=True)
+        if bpy.app.timers.is_registered(_poll_timer):
+            bpy.app.timers.unregister(_poll_timer)
+        if _on_load in bpy.app.handlers.load_pre:
+            bpy.app.handlers.load_pre.remove(_on_load)
+        del bpy.types.Scene.slipstream
+        for c in reversed(CLASSES):
+            bpy.utils.unregister_class(c)

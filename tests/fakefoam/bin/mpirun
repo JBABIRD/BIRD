@@ -1,0 +1,5 @@
+#!/bin/bash
+# fake mpirun: drop options, run the command once without -parallel
+while [[ "$1" == -* ]]; do case "$1" in -np) shift 2;; *) shift;; esac; done
+args=(); for a in "$@"; do [ "$a" != "-parallel" ] && args+=("$a"); done
+"${args[@]}"

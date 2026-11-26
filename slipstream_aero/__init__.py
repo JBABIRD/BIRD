@@ -234,7 +234,7 @@ if bpy is not None:
         resolution: EnumProperty(name="Resolution", items=RES_ITEMS, default='LOW')
         forward_axis: EnumProperty(name="Nose Direction", items=AXIS_ITEMS, default='NEG_Y',
                                    description="Which way the front of the model faces; the air blows at it")
-        speed: FloatProperty(name="Air Speed", default=100.0, min=1.0, max=1200.0, soft_max=400.0,
+        speed: FloatProperty(name="Air Speed", default=140.0, min=1.0, max=1200.0, soft_max=400.0,
                              description="Air speed in km/h (the CPU preview caps it at 200)")
         real_length: FloatProperty(name="Real Length", default=0.0, min=0.0, unit='LENGTH',
                                    description="Real-world length of the model along the flow (0 = use its size in the scene)")

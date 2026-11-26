@@ -1,4 +1,4 @@
-# Slipstream Aero for Blender (v0.5.2)
+# Slipstream Aero for Blender (v0.5.3)
 
 A virtual wind tunnel inside Blender with three engines:
 
@@ -74,7 +74,7 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 ## Use
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
-2. Sidebar (N) > **Slipstream**. Set the engine, *Nose Direction* (default −Y), air speed and quality.
+2. Sidebar (N) > **Slipstream**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
 4. Results go into a **Slipstream (model name)** collection, one per tested model, so several cars can sit in one
    scene. The *Compare Runs* panel lists every finished run (model, quality, calibrated and raw Cd):

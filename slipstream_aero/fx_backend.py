@@ -26,7 +26,7 @@ import numpy as np
 FX_REPO = "https://github.com/ProjectPhysX/FluidX3D"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETUP_TEMPLATE = os.path.join(HERE, "fluidx3d", "slipstream_setup.cpp")
-SETUP_VERSION = "5"
+SETUP_VERSION = "7"
 
 NU_AIR = 1.48e-5
 RHO_AIR = 1.225
@@ -144,12 +144,35 @@ def patch_defines(text, precision='FP16S'):
     return '\n'.join(out) + '\n'
 
 
+KERNEL_FORCE_OLD = """	float Fb=1.0f, fx=0.0f, fy=0.0f, fz=0.0f;
+	calculate_rho_u(fhn, &Fb, &fx, &fy, &fz); // abuse calculate_rho_u() method for calculating force
+	store3(F, n, 2.0f*Fb*(float3)(fx, fy, fz)); // 2x because fi are reflected on solid boundary cells (bounced-back)"""
+KERNEL_FORCE_NEW = """	float fx=0.0f, fy=0.0f, fz=0.0f; // ALTERED (Slipstream Aero): momentum exchange over links from fluid cells only.
+	for(uint i=1u; i<def_velocity_set; i++) { // fhn[i] moves along c_i and came from the neighbour opposite to c_i
+		const uxx jo = j[i%2u==1u ? i+1u : i-1u]; // that neighbour; links from other solid cells (moving road, spinning
+		if((flags[jo]&TYPE_BO)==TYPE_S) continue; // wheels: constant equilibrium DDFs) would add a false constant force
+		fx += (float)c(i)*fhn[i]; fy += (float)c(def_velocity_set+i)*fhn[i]; fz += (float)c(2u*def_velocity_set+i)*fhn[i];
+	}
+	store3(F, n, 2.0f*(float3)(fx, fy, fz)); // 2x because fi are reflected on solid boundary cells (bounced-back)"""
+
+
+def patch_kernel(text):
+    """Force field from fluid links only (see KERNEL_FORCE_NEW). Raises if FluidX3D changed this code."""
+    if KERNEL_FORCE_NEW in text:
+        return text
+    if KERNEL_FORCE_OLD not in text:
+        raise RuntimeError("This FluidX3D version computes surface forces differently than the add-on expects "
+                           "(kernel.cpp, update_force_field). Please report this to the add-on author.")
+    return text.replace(KERNEL_FORCE_OLD, KERNEL_FORCE_NEW)
+
+
 def install_setup(fx_dir, precision='FP16S'):
     """Put the Slipstream setup into the checkout and patch defines. Returns a stamp identifying the build."""
     src = os.path.join(fx_dir, 'src')
     setup_cpp = os.path.join(src, 'setup.cpp')
     defines = os.path.join(src, 'defines.hpp')
-    for f in (setup_cpp, defines):
+    kernel = os.path.join(src, 'kernel.cpp')
+    for f in (setup_cpp, defines, kernel):
         if os.path.exists(f) and not os.path.exists(f + '.orig'):
             shutil.copy2(f, f + '.orig')  # keep the author's originals next to the altered files
     with open(SETUP_TEMPLATE, 'r', encoding='utf-8') as f:
@@ -158,12 +181,15 @@ def install_setup(fx_dir, precision='FP16S'):
         defines_text = patch_defines(f.read(), precision)
     defines_text = ("// ALTERED by the Slipstream Aero Blender add-on: extensions switched for the wind tunnel setup.\n"
                     "// The original file is kept as defines.hpp.orig.\n") + defines_text
-    for path, text in ((setup_cpp, setup_text), (defines, defines_text)):
+    with open(kernel + '.orig', 'r', encoding='utf-8') as f:
+        kernel_text = ("// ALTERED by the Slipstream Aero Blender add-on: update_force_field() counts only links from fluid "
+                       "cells.\n// The original file is kept as kernel.cpp.orig.\n") + patch_kernel(f.read())
+    for path, text in ((setup_cpp, setup_text), (defines, defines_text), (kernel, kernel_text)):
         old = open(path, 'r', encoding='utf-8').read() if os.path.exists(path) else None
         if old != text:
             with open(path, 'w', encoding='utf-8', newline='\n') as f:
                 f.write(text)
-    return hashlib.sha1((SETUP_VERSION + setup_text + defines_text).encode()).hexdigest()[:16]
+    return hashlib.sha1((SETUP_VERSION + setup_text + defines_text + kernel_text).encode()).hexdigest()[:16]
 
 
 def exe_path(fx_dir):
@@ -391,10 +417,97 @@ def prepare_geometry(G, plan, probes=None, normals=None, close_m=0.01):
     return dict(origin_fx=origin_fx, size_fx=size_fx, mask_fx=mask_fx, probe_cells=cells, info=info)
 
 
-def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
+# ====================================================================================================== wheels
+def detect_wheels(G, dx, contact_m=0.02):
+    """Find the road wheels of a car-like model from its triangles (no part names needed).
+
+    Where the model touches the ground, every contact patch is a tyre candidate; the tyre is then found as the
+    largest circle through the mesh around that patch that stands on the ground and is covered all the way round
+    (the tread). Rims, sidewall shoulders and wheel arches don't fit that test.
+    G  : (n, 3, 3) triangles in tunnel grid coordinates (x flow, y up, z across); dx: metres per cell.
+    Returns (wheels, info). Each wheel: dict(c=(x, y, z) centre, r=radius, z0/z1=lateral extent, all in grid
+    coordinates; r_m, width_m in metres; cover = share of the tread circle found)."""
+    T = np.asarray(G, dtype=np.float64) * dx  # metres
+    pts = np.concatenate([T.reshape(-1, 3), ((T + np.roll(T, 1, axis=1)) / 2.0).reshape(-1, 3)])  # + edge midpoints
+    pts = np.unique(np.round(pts, 4), axis=0)
+    g = pts[:, 1].min()
+    zmid = 0.5 * (pts[:, 2].min() + pts[:, 2].max())
+    con = pts[pts[:, 1] < g + contact_m]
+    wheels, rejected = [], 0
+    for side in (con[con[:, 2] < zmid], con[con[:, 2] >= zmid]):
+        if len(side) < 3:
+            continue
+        side = side[np.argsort(side[:, 0])]
+        for cl in np.split(side, np.flatnonzero(np.diff(side[:, 0]) > 0.25) + 1):
+            if len(cl) < 3:
+                continue
+            xa, xb = cl[:, 0].min(), cl[:, 0].max()
+            za, zb = cl[:, 2].min(), cl[:, 2].max()
+            if xb - xa > 0.5 or not (0.05 < zb - za < 0.5):  # not tyre-shaped (e.g. Ahmed body stilts, skirts)
+                rejected += 1
+                continue
+            xc = 0.5 * (xa + xb)
+            P = pts[(pts[:, 2] > za - 0.03) & (pts[:, 2] < zb + 0.03) & (np.abs(pts[:, 0] - xc) < 0.62)
+                    & (pts[:, 1] < g + 1.15)]
+            fit = _fit_tread(P, xc, g)
+            if fit is None:
+                rejected += 1
+                continue
+            r, cx, cy, cover, on = fit
+            z0, z1 = min(za, on[:, 2].min()), max(zb, on[:, 2].max())
+            wheels.append(dict(c=(cx / dx, cy / dx, 0.5 * (z0 + z1) / dx), r=r / dx, z0=z0 / dx, z1=z1 / dx,
+                               cover=float(cover), r_m=float(r), width_m=float(z1 - z0)))
+    wheels.sort(key=lambda w: (w['c'][0], w['c'][2]))
+    return wheels, dict(contact_points=int(len(con)), rejected=rejected)
+
+
+def _tread_coverage(P, cx, cy, R, tol, bins=36):
+    d = np.hypot(P[:, 0] - cx, P[:, 1] - cy)
+    on = np.abs(d - R) < tol
+    if on.sum() < 6:
+        return 0.0, on
+    a = np.arctan2(P[on, 1] - cy, P[on, 0] - cx)
+    return len(np.unique(((a + np.pi) / (2 * np.pi) * bins).astype(int) % bins)) / float(bins), on
+
+
+def _fit_tread(P, xc, g):
+    if len(P) < 12:
+        return None
+    best_cov, best_r = 0.0, 0.0
+    for R in np.arange(0.18, 0.56, 0.005):  # coarse: tyre radius 0.18-0.55 m, centre straight above the patch
+        cov, _ = _tread_coverage(P, xc, g + R, R, 0.012)
+        if cov > best_cov + 0.02 or (cov >= best_cov - 0.02 and cov > 0 and R > best_r):
+            best_cov, best_r = max(cov, best_cov), R
+    if best_cov < 0.4:
+        return None
+    top = (0.0, 0, None)
+    for dxc in (-0.02, -0.01, 0.0, 0.01, 0.02):  # fine: radius, centre along flow, squashed tyre bottom
+        for dlt in (-0.02, -0.015, -0.01, -0.005, 0.0, 0.005):
+            for R in np.arange(best_r - 0.012, best_r + 0.0121, 0.002):
+                cov, on = _tread_coverage(P, xc + dxc, g + R + dlt, R, 0.006)
+                key = (round(cov, 3), int(on.sum()))
+                if key > top[:2]:
+                    top = (key[0], key[1], (R, xc + dxc, g + R + dlt, on))
+    if top[2] is None or top[0] < 0.5:
+        return None
+    R, cx, cy, on = top[2]
+    return R, cx, cy, top[0], P[on]
+
+
+def wheels_fx(wheels):
+    """Wheel lines for slipstream_case.txt in FluidX3D coordinates: centre x y z, radius, lateral x0 x1 (cells)."""
+    out = []
+    for w in wheels:
+        c = tunnel_to_fx(np.array(w['c']))
+        out.append("%.4f %.4f %.4f %.4f %.4f %.4f" % (c[0], c[1], c[2], w['r'], w['z0'] - 0.5, w['z1'] - 0.5))
+    return out
+
+
+# ====================================================================================================== case files
+def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None, wheels=None):
     os.makedirs(case_dir, exist_ok=True)
     for f in ('stop', 'field.bin', 'probes_out.bin', 'forces.csv', 'info.txt', 'solid.bin', 'probe_cells.bin',
-              'probes.bin'):
+              'probes.bin', 'unstable.txt', 'umax.csv'):
         p = os.path.join(case_dir, f)
         if os.path.exists(p):
             os.remove(p)
@@ -414,6 +527,11 @@ def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
              "lbm_u=%.9g" % plan.lbm_u, "lbm_nu=%.9g" % plan.lbm_nu,
              "steps=%d" % plan.steps, "avg_start=%d" % plan.avg_start, "avg_every=%d" % plan.avg_every,
              "report_every=%d" % plan.report_every, "ground=%d" % ground, "ds=%d" % plan.ds]
+    if os.environ.get('SLIPSTREAM_DEBUG') == '1':  # extra diagnostics in the solver (slower)
+        lines.append("debug=1")
+    if wheels and plan.ground == 'MOVING':  # spinning wheels match the road, so the road can move under the whole car
+        lines += ["wheels=%d" % len(wheels), "road_still=0"]
+        lines += ["wheel%d=%s" % (i, w) for i, w in enumerate(wheels_fx(wheels))]
     os.makedirs(os.path.join(fx_dir, 'bin'), exist_ok=True)
     with open(os.path.join(fx_dir, 'bin', 'slipstream_case.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
@@ -510,15 +628,50 @@ class Runner:
 
 
 # ===================================================================================================== results
-def read_forces(case_dir):
+# True force on the spinning-wheel cells = FluidX3D's force field - wheel_corr (Ladd's moving-wall bounce-back sends
+# 6*w*(c.u) back into the air on every link, which the force field counts as if the air had pushed it).
+WHEEL_CORR_SIGN = -1.0
+
+
+def read_forces_raw(case_dir):
     path = os.path.join(case_dir, 'forces.csv')
     if not os.path.exists(path):
         return np.zeros((0, 4))
     try:
-        a = np.loadtxt(path, delimiter=',', skiprows=1, ndmin=2)
+        return np.loadtxt(path, delimiter=',', skiprows=1, ndmin=2)
     except ValueError:
-        a = np.zeros((0, 4))
+        return np.zeros((0, 4))
+
+
+def wheel_correction(case_dir):
+    for line in open(os.path.join(case_dir, 'info.txt'), encoding='utf-8', errors='replace') \
+            if os.path.exists(os.path.join(case_dir, 'info.txt')) else []:
+        if line.startswith('wheel_corr='):
+            return np.array([float(v) for v in line.split('=', 1)[1].split()[:3]])
+    return np.zeros(3)
+
+
+def read_forces(case_dir):
+    """t, Fx, Fy, Fz on the whole body (lattice units). With spinning wheels, the still body and the corrected force
+    on the moving wheel cells are added up."""
+    a = read_forces_raw(case_dir)
+    if a.ndim == 2 and a.shape[1] >= 7:
+        a = np.column_stack([a[:, 0], a[:, 1:4] + a[:, 4:7] + WHEEL_CORR_SIGN * wheel_correction(case_dir)])
     return a
+
+
+def unstable_step(case_dir, forces=None):
+    """Time step at which the run went unstable (NaN), or None."""
+    path = os.path.join(case_dir, 'unstable.txt')
+    if os.path.exists(path):
+        for line in open(path, encoding='utf-8', errors='replace'):
+            if line.startswith('t='):
+                return int(line[2:].strip() or 0)
+        return 0
+    f = read_forces(case_dir) if forces is None else forces
+    if len(f) and not np.all(np.isfinite(f[-1])):
+        return int(f[-1, 0]) if np.isfinite(f[-1, 0]) else 0
+    return None
 
 
 def coefficient_stats(forces, plan, frontal_cells, start=None):

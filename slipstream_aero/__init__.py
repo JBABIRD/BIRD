@@ -3,8 +3,6 @@
 #   * Main engine: FluidX3D (GPU lattice Boltzmann, https://github.com/ProjectPhysX/FluidX3D, (c) Dr. Moritz Lehmann).
 #     FluidX3D is not bundled: the add-on downloads and builds it on the user's machine, under its own license
 #     (non-commercial use only).
-#   * Accurate engine: OpenFOAM v2606 (openfoam.com, GPL) installed by the user in WSL2; the add-on writes and runs a
-#     snappyHexMesh + simpleFoam (k-omega SST) case and reads the results back.
 #   * Quick preview engine: CPU (NumPy) port of the Slipstream browser wind tunnel
 #     (https://github.com/cekuhnen/Slipstream, (c) 2026 Claas Kuhnen, MIT License).
 
@@ -34,7 +32,7 @@ if bpy is not None:
 
     import os
     import subprocess
-    from . import lbm, voxel, fields, fx_backend, of_backend
+    from . import lbm, voxel, fields, fx_backend
 
     COLL_NAME = "Slipstream"
     OUTPUT_NAMES = ("Slipstream Tunnel", "Slipstream Streamlines", "Slipstream Slice", "Slipstream Wheels")
@@ -59,6 +57,10 @@ if bpy is not None:
         ("Frontal area",
          "Size of the model's shadow seen from the front, mirrors and wheels included. All coefficients use "
          "it, so a model with extra width (e.g. large mirrors) reads a lower Cd. Cd × area sets the drag force."),
+        ("Wheels",
+         "With the moving road, the add-on finds the tyres where the model touches the ground and lets them roll "
+         "at road speed; the road then moves under the whole car, as on a rolling-road wind tunnel. The blue "
+         "wire circles show what was found. 'still': wheels and the road under the car stand still."),
         ("Drag force · Drag power · Lift force",
          "The same forces from the raw (uncalibrated) coefficients."),
         ("Reynolds",
@@ -68,26 +70,6 @@ if bpy is not None:
          "Share of the tunnel cross-section the model fills. Under 10% the tunnel walls barely affect the result."),
         ("Settled",
          "How much Cd still changed at the end of the run. Under 2% means the result has settled."),
-    )
-    RESULT_HELP_OF = (
-        ("Drag coeff. Cd",
-         "Air-resistance coefficient from OpenFOAM, on the model's own frontal area. No calibration: steady RANS "
-         "(k-omega SST) with wall functions at full scale, averaged over the last 30% of iterations. Lower = less "
-         "drag. How close it gets to a published value depends mostly on how much detail the model has."),
-        ("Lift / Downforce coeff. Cl",
-         "Vertical force coefficient. Positive lifts the model, negative presses it down."),
-        ("Side coeff. Cs",
-         "Sideways force coefficient; near 0 in straight flow, grows with yaw."),
-        ("Frontal area",
-         "The model's shadow seen from the front, mirrors and wheels included. Cd x area sets the drag force."),
-        ("Drag force · Drag power · Lift force",
-         "Forces at the set air speed, and the power needed only to push through the air."),
-        ("Wheels",
-         "With the moving road, the tyres are found where the model touches the ground and turn at road speed "
-         "(rotating wall), like on a rolling-road wind tunnel. The wire circles show what was found."),
-        ("Settled",
-         "How much Cd changed between the two halves of the averaging window. Under 2% is settled; more means "
-         "the flow is unsteady or needs more iterations (use a finer quality)."),
     )
     RESULT_HELP_CPU = (
         ("Drag coeff. Cd",
@@ -204,9 +186,6 @@ if bpy is not None:
         engine: EnumProperty(name="Engine", items=[
             ('FLUIDX3D', "FluidX3D (GPU)", "Real-Reynolds-number LES on the GPU with FluidX3D: millions of cells, "
                                            "numbers worth comparing"),
-            ('OPENFOAM', "OpenFOAM (accurate, CPU)", "OpenFOAM v2606 in WSL2: meshes the model with snappyHexMesh and "
-                                                    "solves steady RANS (k-omega SST): absolute drag without "
-                                                    "calibration, minutes to hours"),
             ('CPU', "Quick Preview (CPU)", "Slipstream's small CPU tunnel: flow pictures in seconds, rough numbers")],
             default='FLUIDX3D')
         quality: EnumProperty(name="Quality", items=[
@@ -261,18 +240,11 @@ if bpy is not None:
         slice_mode: EnumProperty(name="Show", items=[('SPEED', "Speed", ""), ('PRESSURE', "Pressure", ""),
                                                      ('SWIRL', "Swirl", "Vorticity across the plane")], default='SPEED')
         show_tunnel: BoolProperty(name="Tunnel Box", default=True)
-        of_quality: EnumProperty(name="Quality", items=[
-            (k, v['label'], v['note']) for k, v in of_backend.QUALITY.items()], default='STANDARD')
         spin_wheels: BoolProperty(name="Spinning Wheels", default=True,
-                                  description="Find the tyres where the model touches the ground and let them turn at "
-                                              "road speed (moving road only)")
-        of_skin: BoolProperty(name="Watertight Hull", default=True,
-                              description="Simulate a sealed outer hull of the model (gaps of a few cm closed, interior "
-                                          "parts dropped), like the FluidX3D voxel model. Turn off only for clean, "
-                                          "closed CAD surfaces")
-        of_cores: IntProperty(name="CPU Cores", default=0, min=0, max=256,
-                              description="Cores OpenFOAM may use (0 = half of the logical processors)")
-        of_env: StringProperty(default="")  # result of the last OpenFOAM check
+                                  description="Find the model's wheels and let them roll on the moving road, as in a "
+                                              "wind tunnel with a rolling road. The road then moves under the whole "
+                                              "car. Without wheels (or with this off) the road stands still under "
+                                              "the car")
         wheel_info: StringProperty(default="")
         show_help: BoolProperty(name="What do these numbers mean?", default=False,
                                 description="Show a short explanation of every result value")
@@ -469,6 +441,13 @@ if bpy is not None:
             exe = fx_backend.build(job['fx_dir'], job['precision'], log=log)
             if state.get('stop'):
                 raise _Stopped()
+            wheels = None
+            if plan.ground == 'MOVING' and job.get('spin'):
+                info.update(status='finding wheels')
+                wheels, _ = fx_backend.detect_wheels(job['G'], plan.dx)
+                info['wheels'] = wheels
+                if state.get('stop'):
+                    raise _Stopped()
             info.update(status='voxelizing the model')
             t0 = time.time()
             geo = fx_backend.prepare_geometry(job['G'], plan, job['probes'], job['normals'])
@@ -479,11 +458,18 @@ if bpy is not None:
                          % gi.get('volume_open_m3', 0.0))
             if gi.get('probes'):
                 note += " Surface probes: %d%% placed." % round(100.0 * gi['probes_found'] / gi['probes'])
+            if wheels:
+                d = 2.0 * float(np.mean([w['r_m'] for w in wheels]))
+                note += (" Wheels: %d found (Ø %.2f m), spinning at %d rpm; the road moves under the whole car."
+                         % (len(wheels), d, round(plan.speed / (np.pi * d) * 60.0)))
+            elif wheels is not None:
+                note += " No wheels found: the road stands still under the car."
             info['note'] = (job.get('note', '') + ' ' + note).strip()
             if state.get('stop'):
                 raise _Stopped()
             info.update(status='writing case')
-            fx_backend.write_case(job['fx_dir'], job['case_dir'], plan, fx_backend.tunnel_to_fx(job['G']), geo)
+            fx_backend.write_case(job['fx_dir'], job['case_dir'], plan, fx_backend.tunnel_to_fx(job['G']), geo,
+                                  wheels=wheels)
             info.update(status='voxelizing on the GPU')
             runner = fx_backend.Runner(exe, job['case_dir'], log=log)
             state['runner'] = runner
@@ -511,6 +497,11 @@ if bpy is not None:
                     if res:
                         info['result'] = res
                         info['drift'] = res['drift']
+            bad = fx_backend.unstable_step(job['case_dir'])
+            if bad is not None:
+                raise RuntimeError("The flow became unstable at step %d of %d (FluidX3D returned NaN), so there are no "
+                                   "results. %s" % (bad, plan.steps, "Try the run with Spinning Wheels off."
+                                                    if info.get('wheels') else "Try a coarser quality or a fixed floor."))
             if not os.path.exists(os.path.join(job['case_dir'], 'field.bin')):
                 raise RuntimeError(runner.error or "FluidX3D finished without writing results.")
             info['status'] = 'reading results'
@@ -536,158 +527,6 @@ if bpy is not None:
             traceback.print_exc()
             info['error'] = str(e)
             info['finished'] = 'error'
-
-    OF_STAGES = {'starting': 'starting OpenFOAM in WSL', 'blockMesh': 'background mesh (blockMesh)',
-                 'decomposePar': 'splitting the domain for the cores', 'mesh': 'meshing around the model (snappyHexMesh)',
-                 'snappyHexMesh': 'meshing around the model (snappyHexMesh)', 'checkMesh': 'checking the mesh',
-                 'init': 'initialising the flow (potentialFoam)', 'done': 'copying results'}
-
-    def _of_worker(state):
-        """Background thread: find OpenFOAM in WSL, prepare + write the case, run it, read results (no bpy here)."""
-        info, job = state['info'], state['job']
-
-        def log(s):
-            info['last_log'] = s[-160:]
-
-        try:
-            info.update(status='looking for OpenFOAM in WSL', progress=0.0)
-            env = of_backend.find_openfoam()
-            if 'error' in env:
-                raise RuntimeError(env['error'] + " " + env['help'])
-            info['env'] = "OpenFOAM v%s in WSL '%s', %d logical processors, %d GB" % (
-                env['version'], env['distro'], env['cores'], env['mem_gb'])
-            if state.get('stop'):
-                raise _Stopped()
-            cores = job['cores'] or max(1, env['cores'] // 2)
-            info.update(status='preparing the geometry (outer skin, wheels, frontal area)')
-            case = of_backend.Case(job['T'], job['speed'], job['quality'], job['ground'], job['spin'], cores,
-                                   job['gap'], job['skin'], job['name'])
-            # world -> sample-grid matrix (same convention as the FluidX3D field) for the visuals
-            g = case.grid
-            h, o, n = g['h'], g['origin'], g['n']
-            off = case.offset
-            g0 = np.array([o[0] + off[0], o[2] + off[1], off[2] - (o[1] + n[1] * h)])  # tunnel metres
-            M = np.eye(4)
-            M[:3, :3] = job['R_full'] * (job['mpu'] / h)
-            M[:3, 3] = -g0 / h
-            (bx0, by0, bz0), (bx1, by1, bz1) = case.box
-            circles = []
-            for w in case.wheels:
-                c = np.array(w['c'], float)
-                circles.append(dict(c=c, r=w['r'], z0=w['z0'], z1=w['z1']))
-            info['meta_update'] = dict(M=M, dims=(int(n[0]), int(n[2]), int(n[1])), u0=0.1, m_per_cell=h,
-                                       frontal=case.area / h ** 2, cross_cells=(by1 - by0) * (bz1 - bz0) / h ** 2,
-                                       grid=dict(g, V=case.V), case_obj=case, wheel_circles=circles)
-            info['grid_info'] = case.summary()
-            if case.wheels:
-                d = 2.0 * np.mean([w['r'] for w in case.wheels])
-                info['wheel_info'] = "%d %s · Ø %.2f m" % (len(case.wheels), 'spinning' if case.spin else 'still', d)
-            need = case.est_cells / 1e6 * 1.5
-            notes = list(case.notes)
-            if env['mem_gb'] and need > 0.9 * env['mem_gb']:
-                notes.append("The mesh may need about %.0f GB of memory, but WSL has %d GB: choose a lower quality, "
-                             "or give WSL more memory (memory= in %%UserProfile%%\\.wslconfig)." % (need, env['mem_gb']))
-            info['note'] = " ".join([info['env'] + "."] + notes)
-            if state.get('stop'):
-                raise _Stopped()
-            info.update(status='writing the OpenFOAM case')
-            case.write(job['case_dir'])
-            runner = of_backend.Runner(env, job['case_dir'], case.name, case.q['iters'], log=log)
-            state['runner'] = runner
-            runner.start()
-            stop_sent = False
-            last_fetch = time.time()
-            while not runner.done:
-                time.sleep(0.5)
-                if state.get('stop') and not stop_sent:
-                    runner.stop()
-                    stop_sent = True
-                    info['status'] = 'stopping - writing results' if runner.stage == 'solve' else 'stopping'
-                info['progress'] = runner.progress
-                info['eta'] = runner.eta() or -1.0
-                if not stop_sent:
-                    if runner.stage == 'solve':
-                        info['status'] = 'solving: iteration %d of %d' % (runner.it, case.q['iters'])
-                    else:
-                        info['status'] = OF_STAGES.get(runner.stage, runner.stage)
-                if runner.mesh_cells:  # real mesh size replaces the estimate
-                    info['grid_info'] = "OpenFOAM %s: %.1f M cells, %d iterations on %d cores" % (
-                        case.q['label'], runner.mesh_cells / 1e6, case.q['iters'], case.cores)
-                if runner.stage in ('mesh', 'snappyHexMesh') and time.time() - last_fetch > 15.0:
-                    last_fetch = time.time()
-                    runner.mesh_phase()
-                if runner.stage == 'solve' and runner.it > 50 and time.time() - last_fetch > 20.0:
-                    last_fetch = time.time()
-                    runner.fetch_coefficients()
-                    res = of_backend.coefficient_stats(of_backend.read_coefficients(job['case_dir']), case.area)
-                    if res:
-                        info['result'] = dict(cd=res['cd'], cl=res['cl'], cs=res['cs'], se=res['se'], drift=res['drift'])
-                        info['drift'] = res['drift']
-            if stop_sent and runner.stage != 'solve' and runner.stage != 'done':
-                raise _Stopped()
-            if runner.error and not (stop_sent and runner.stage == 'solve'):
-                raise RuntimeError(runner.error)
-            if stop_sent and runner.stage != 'solve' and runner.stage != 'done':
-                raise _Stopped()
-            info['status'] = 'reading results'
-            res = of_backend.coefficient_stats(of_backend.read_coefficients(job['case_dir']), case.area)
-            if res is None:
-                raise RuntimeError("OpenFOAM finished without force coefficients (see the logs in %s)" % job['case_dir'])
-            info['result'] = dict(cd=res['cd'], cl=res['cl'], cs=res['cs'], se=res['se'], drift=res['drift'])
-            info['drift'] = res['drift']
-            fld, solid = of_backend.read_grid(job['case_dir'], dict(case.grid, V=case.V))
-            Xf, pf = of_backend.read_surface_pressure(job['case_dir'])
-            info['payload'] = dict(field=fld, solid=solid, faces=Xf, p=pf, case=case)
-            if runner.notes:
-                info['note'] = (info.get('note', '') + " " + " ".join(runner.notes)).strip()
-            if fld is None or Xf is None:
-                info['note'] = (info.get('note', '') + " Some flow samples were not written (see logs); numbers "
-                                "are complete.").strip()
-            info['finished'] = 'stopped' if stop_sent else 'done'
-        except _Stopped:
-            info['finished'] = 'cancelled'
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            info['error'] = str(e)
-            info['finished'] = 'error'
-
-    def _of_finalize():
-        """Main thread: OpenFOAM results -> LAST (flow grid for streamlines/slice, Cp per vertex for the colours)."""
-        payload = RUN['info'].get('payload')
-        if not payload:
-            return None
-        meta = dict(RUN['meta'])
-        fld, solid, case = payload['field'], payload['solid'], payload['case']
-        if solid is not None:
-            meta['box'] = _solid_box(solid)
-        cp = {}
-        Xf, pf = payload['faces'], payload['p']
-        if Xf is not None and len(Xf):
-            from mathutils import kdtree, Vector
-            R = meta['R_full']
-            job = RUN['job']
-            Tf = case.to_tunnel(Xf)
-            Wf = (Tf / job['mpu']) @ R  # tunnel metres -> world (R_full is orthonormal)
-            tree = kdtree.KDTree(len(Wf))
-            for i, q in enumerate(Wf):
-                tree.insert(Vector(q), i)
-            tree.balance()
-            V = case.V
-            cpf = pf / (0.5 * V * V)
-            far = 0.03 / job['mpu']  # vertices further than 3 cm from the sampled surface: no reading (interior parts)
-            P = meta['probes']
-            vals = np.full(len(P), np.nan)
-            for i, q in enumerate(P):
-                co, idx, dist = tree.find(Vector(q))
-                if idx is not None and dist <= far:
-                    vals[i] = cpf[idx]
-            k = 0
-            for name, n in meta['counts']:
-                cp[name] = vals[k:k + n]
-                k += n
-        return dict(field=fld, solid=solid if solid is not None else np.zeros((1, 1, 1), bool), meta=meta,
-                    targets=RUN['targets'], cp=cp)
 
     def _fx_finalize():
         """Main thread: turn a finished FluidX3D run into the LAST structure used by the visuals."""
@@ -760,11 +599,11 @@ if bpy is not None:
             hist = json.loads(st.history or "[]")
         except ValueError:
             hist = []
-        hist.append(dict(case=meta.get('case', '?'), engine=st.engine,
-                         quality={'FLUIDX3D': st.quality, 'OPENFOAM': st.of_quality}.get(st.engine, st.resolution), cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
+        hist.append(dict(case=meta.get('case', '?'), engine=st.engine, quality=st.quality if st.engine == 'FLUIDX3D'
+                         else st.resolution, cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
                          cd=round(st.cd, 4), se=round(st.se_cd, 4), cal=round(st.cal, 4), cl=round(st.cl, 4),
                          area=round(st.area, 3), drag=round(st.drag_n * (st.cal or 1.0), 1),
-                         power=round(st.power_kw * (st.cal or 1.0), 2), status=fin,
+                         power=round(st.power_kw * (st.cal or 1.0), 2), status=fin, wheels=meta.get('wheels', 0),
                          time=time.strftime('%Y-%m-%d %H:%M')))
         st.history = json.dumps(hist[-50:])
 
@@ -782,19 +621,15 @@ if bpy is not None:
             if RUN['kind'] == 'CPU':
                 st.re_sim = RUN['tunnel'].sim_re
             st.note = info.get('note', st.note)
-            if RUN.get('kind') == 'OF' and info.get('grid_info'):
-                st.grid_info = info['grid_info']
-            if info.get('meta_update') and not RUN.get('meta_applied'):
-                RUN['meta_applied'] = True
-                RUN['meta'].update(info['meta_update'])
-                st.grid_info = info.get('grid_info', st.grid_info)
-                st.re_sim = st.re_real
-                st.wheel_info = info.get('wheel_info', '')
-                if sc is not None:
+            if info.get('wheels') is not None and not RUN.get('wheels_drawn'):
+                RUN['wheels_drawn'] = True
+                W = info['wheels']
+                RUN['meta']['wheels'] = len(W)
+                st.wheel_info = ("%d spinning · Ø %.2f m" % (len(W), 2.0 * np.mean([w['r_m'] for w in W]))) if W \
+                    else "none found (still)"
+                if W and sc is not None:
                     try:
-                        if st.show_tunnel:
-                            _build_tunnel_box(sc, RUN['meta'])
-                        _build_wheel_markers(sc, RUN['meta'].get('wheel_circles', []))
+                        _build_wheel_markers(sc, W, RUN['meta'])
                     except Exception:
                         import traceback
                         traceback.print_exc()
@@ -962,17 +797,11 @@ if bpy is not None:
         obj.hide_select = True
         return obj
 
-    def _build_wheel_markers(scene, circles, seg=32):
-        """Wire cylinders on the detected wheels (circles in tunnel metres), placed in world space."""
-        name = _oname(scene, "Slipstream Wheels")
-        if not circles:
-            _remove_object(name)
-            return None
-        job = RUN.get('job', {})
-        R, mpu = RUN['meta']['R_full'], job.get('mpu', 1.0)
+    def _build_wheel_markers(scene, wheels, meta, seg=32):
+        """Wire cylinders on the detected wheels, so the detection can be checked in the viewport."""
         verts, edges = [], []
         a = np.linspace(0.0, 2.0 * np.pi, seg, endpoint=False)
-        for w in circles:
+        for w in wheels:
             cx, cy, _ = w['c']
             for k, z in enumerate((w['z0'], w['z1'])):
                 b = len(verts)
@@ -981,12 +810,12 @@ if bpy is not None:
                 if k:
                     edges += [(b - seg + i, b + i) for i in range(0, seg, seg // 8)]
             b = len(verts)
-            verts += [(cx, cy, w['z0']), (cx, cy, w['z1'])]
+            verts += [(cx, cy, w['z0']), (cx, cy, w['z1'])]  # axle
             edges.append((b, b + 1))
-        Wv = (np.array(verts) / mpu) @ R  # tunnel metres -> world
         me = bpy.data.meshes.new("Slipstream Wheels")
-        me.from_pydata([tuple(v) for v in Wv], edges, [])
-        obj = _replace_object(scene, name, me)
+        me.from_pydata(verts, edges, [])
+        obj = _replace_object(scene, _oname(scene, "Slipstream Wheels"), me)
+        obj.matrix_world = _grid_to_world(meta)
         obj.hide_render = True
         obj.hide_select = True
         obj.show_in_front = True
@@ -1085,10 +914,8 @@ if bpy is not None:
             if nv == 0:
                 continue
             pre = measured.get(obj.name)
-            if pre is not None and len(pre) == nv:  # Cp measured at every vertex (FluidX3D probes, OpenFOAM surface)
+            if pre is not None and len(pre) == nv:  # FluidX3D measured Cp at every vertex at full resolution
                 _write_cp(me, pre)
-                continue
-            if fld is None:
                 continue
             co = np.empty(nv * 3, dtype=np.float64)
             me.vertices.foreach_get('co', co)
@@ -1145,16 +972,13 @@ if bpy is not None:
             attempt("tunnel", _build_tunnel_box, scene, meta)
         else:
             _remove_object(_oname(scene, "Slipstream Tunnel"))
-        if fld is None:  # OpenFOAM run without a sampled flow grid
-            _remove_object(_oname(scene, "Slipstream Streamlines"))
-            _remove_object(_oname(scene, "Slipstream Slice"))
-        elif st.make_lines and meta.get('box'):
+        if st.make_lines and meta.get('box'):
             attempt("streamlines", _build_streamlines, scene, st, fld, solid, meta)
         else:
             _remove_object(_oname(scene, "Slipstream Streamlines"))
-        if st.make_slice and fld is not None:
+        if st.make_slice:
             attempt("slice", _build_slice, scene, st, fld, solid, meta)
-        elif fld is not None:
+        else:
             _remove_object(_oname(scene, "Slipstream Slice"))
         if st.make_pressure:
             objs = [bpy.data.objects.get(n) for n in LAST.get('targets', [])]
@@ -1207,15 +1031,13 @@ if bpy is not None:
                        case=_case_name(objs, context.scene))
             if st.engine == 'FLUIDX3D':
                 ok = self._start_fx(context, st, objs, parts, allT, R_full, real_len / world_len, unit)
-            elif st.engine == 'OPENFOAM':
-                ok = self._start_of(context, st, objs, allT, R_full, real_len / world_len, unit)
             else:
                 ok = self._start_cpu(context, st, parts, allT, R_full, world_len, real_len)
             if not ok:
                 RUN.clear()
                 return {'CANCELLED'}
-            # show the tunnel right away so the placement can be checked (OpenFOAM: once the geometry is prepared)
-            if st.show_tunnel and 'dims' in RUN['meta']:
+            # show the tunnel right away so the placement can be checked
+            if st.show_tunnel:
                 _build_tunnel_box(context.scene, RUN['meta'])
             th = threading.Thread(target=RUN['target'], args=(RUN,), daemon=True)
             RUN['thread'] = th
@@ -1247,24 +1069,6 @@ if bpy is not None:
             RUN.update(kind='CPU', tunnel=tun, judge=judge, target=_worker, finalize=_cpu_finalize,
                        meta=dict(M=M, R_full=R_full, dims=(W, H, D), u0=tun.u0, box=box, frontal=frontal,
                                  m_per_cell=m_per_cell, speed=st.speed, case=RUN['case']))
-            return True
-
-        def _start_of(self, context, st, objs, allT, R_full, mpu, unit):
-            T = (allT.reshape(-1, 3) @ R_full.T * mpu).reshape(-1, 3, 3)  # tunnel axes, metres
-            Pw, Nw, counts = _vertex_probes(objs)
-            base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
-            name = of_backend.re.sub(r'[^A-Za-z0-9_.-]+', '_', RUN['case'])[:60] or 'case'
-            st.case_dir = os.path.join(base, 'SlipstreamAero', 'openfoam', name)
-            st.grid_info = ""
-            st.wheel_info = ""
-            st.re_sim = st.re_real
-            _remove_object(_oname(context.scene, "Slipstream Wheels"))
-            job = dict(T=T, speed=st.speed, quality=st.of_quality, ground=st.ground, spin=st.spin_wheels,
-                       cores=st.of_cores, gap=st.gap * unit, skin=st.of_skin, name=name, case_dir=st.case_dir,
-                       R_full=R_full, mpu=mpu)
-            meta = dict(R_full=R_full, speed=st.speed, case=RUN['case'], probes=Pw, counts=counts, frontal=1,
-                        m_per_cell=1.0, u0=0.1, box=None, cal=0.0, cells_along=0)
-            RUN.update(kind='OF', job=job, target=_of_worker, finalize=_of_finalize, meta=meta)
             return True
 
         def _start_fx(self, context, st, objs, parts, allT, R_full, mpu, unit):
@@ -1301,26 +1105,13 @@ if bpy is not None:
                         m_per_cell=plan.dx, speed=st.speed, plan=plan, counts=counts, cross_cells=plan.H * plan.D,
                         cal=cal, case=RUN['case'], cells_along=plan.L_cells)
             job = dict(fx_dir=fx_dir, precision=precision, plan=plan, case_dir=st.case_dir, G=G, probes=Pg, normals=Ng,
-                       note=st.note)
+                       note=st.note, spin=st.spin_wheels)
+            st.wheel_info = "still" if st.ground == 'MOVING' else ("fixed floor" if st.ground == 'FIXED' else "")
+            if st.ground == 'MOVING' and st.spin_wheels:
+                st.wheel_info = "looking for wheels"
+            _remove_object(_oname(context.scene, "Slipstream Wheels"))
             RUN.update(kind='FX', job=job, target=_fx_worker, finalize=_fx_finalize, meta=meta)
             return True
-
-    class SLIPSTREAM_OT_check_openfoam(bpy.types.Operator):
-        bl_idname = "slipstream.check_openfoam"
-        bl_label = "Check OpenFOAM"
-        bl_description = "Look for OpenFOAM in WSL (takes a few seconds the first time WSL starts)"
-
-        def execute(self, context):
-            st = context.scene.slipstream
-            env = of_backend.find_openfoam()
-            if 'error' in env:
-                st.of_env = env['error'] + " " + env['help']
-                self.report({'WARNING'}, env['error'])
-            else:
-                st.of_env = "Found OpenFOAM v%s in WSL '%s': %d logical processors, %d GB memory." % (
-                    env['version'], env['distro'], env['cores'], env['mem_gb'])
-                self.report({'INFO'}, st.of_env)
-            return {'FINISHED'}
 
     class SLIPSTREAM_OT_stop(bpy.types.Operator):
         bl_idname = "slipstream.stop"
@@ -1401,7 +1192,6 @@ if bpy is not None:
             L = self.layout
             L.prop(st, "engine", text="")
             fx = st.engine == 'FLUIDX3D'
-            of = st.engine == 'OPENFOAM'
             col = L.column(align=True)
             col.prop(st, "forward_axis")
             col.prop(st, "speed", text="Air Speed km/h")
@@ -1415,24 +1205,10 @@ if bpy is not None:
                 sub = col.column(align=True)
                 sub.active = st.ground != 'NONE'
                 sub.prop(st, "gap")
-                col.prop(st, "calibration")
-            elif of:
-                col.prop(st, "of_quality")
-                col.prop(st, "ground")
-                sub = col.column(align=True)
-                sub.active = st.ground != 'NONE'
-                sub.prop(st, "gap")
                 sub = col.column(align=True)
                 sub.active = st.ground == 'MOVING'
                 sub.prop(st, "spin_wheels")
-                col.prop(st, "of_skin")
-                col.prop(st, "of_cores")
-                r = L.row()
-                r.operator("slipstream.check_openfoam", icon='CONSOLE')
-                if st.of_env:
-                    box = L.box()
-                    for line in _wrap(st.of_env, _chars(context))[:10]:
-                        box.label(text=line)
+                col.prop(st, "calibration")
             else:
                 col.prop(st, "resolution")
                 col.prop(st, "size", slider=True)
@@ -1441,7 +1217,7 @@ if bpy is not None:
             col = L.column(align=True)
             col.prop(st, "yaw")
             col.prop(st, "pitch")
-            if st.engine == 'CPU':
+            if not fx:
                 row = L.row(align=True)
                 row.prop(st, "keep_thin", toggle=True)
                 row.prop(st, "precise", toggle=True)
@@ -1471,7 +1247,7 @@ if bpy is not None:
                 box = L.box()
                 for line in _wrap(st.note, _chars(context))[:12]:
                     box.label(text=line)
-            if (of or fx) and RUN and RUN.get('info', {}).get('last_log') and (of or st.status.startswith(('getting', 'compiling'))):
+            if fx and RUN and RUN.get('info', {}).get('last_log') and st.status.startswith(('getting', 'compiling')):
                 L.label(text=RUN['info']['last_log'][:60], icon='CONSOLE')
 
     class SLIPSTREAM_PT_results(bpy.types.Panel):
@@ -1485,9 +1261,8 @@ if bpy is not None:
             st = context.scene.slipstream
             L = self.layout
             if not st.has_result:
-                L.label(text={'FLUIDX3D': "Numbers appear once the averaging starts",
-                              'OPENFOAM': "Numbers appear while OpenFOAM solves"}.get(st.engine,
-                                                                                  "Numbers appear once the wake has formed"))
+                L.label(text="Numbers appear once the averaging starts" if st.engine == 'FLUIDX3D'
+                        else "Numbers appear once the wake has formed")
                 if st.blockage:
                     L.label(text="Blockage %d%%%s" % (round(st.blockage * 100), "  (high: lower the scale)" if st.blockage > 0.1 else ""))
                 return
@@ -1511,16 +1286,13 @@ if bpy is not None:
             row("Side coeff. Cs", _sig2(st.cs))
             col.separator()
             row("Frontal area", "%s m²" % _sig2(st.area))
-            if st.engine == 'OPENFOAM' and st.wheel_info:
+            if st.engine == 'FLUIDX3D' and st.wheel_info:
                 row("Wheels", st.wheel_info)
             row("Drag force", _fmt_n(st.drag_n))
             row("Drag power", "%s kW" % _sig2(st.power_kw))
             row("Downforce" if st.lift_n < 0 else "Lift force", _fmt_n(abs(st.lift_n)))
             col.separator()
-            if st.engine == 'OPENFOAM':
-                row("Reynolds", "%s (full scale)" % _sig_k(st.re_real))
-            else:
-                row("Reynolds", "%s (sim %s)" % (_sig_k(st.re_real), _sig_k(st.re_sim)))
+            row("Reynolds", "%s (sim %s)" % (_sig_k(st.re_real), _sig_k(st.re_sim)))
             row("Blockage", "%d %%" % round(st.blockage * 100))
             if st.drift > 0:
                 row("Settled", ("yes (%.1f%% drift)" if st.drift < 0.02 else "not yet (%.0f%% drift)") % (st.drift * 100))
@@ -1530,10 +1302,6 @@ if bpy is not None:
                        "high. 'Calibrated' scales it by a reference test at this quality (Car: DrivAer car; Bluff "
                        "body: Ahmed body); use Standard or Fine. Lift and pressure colours are uncalibrated. "
                        "Compare designs at the same settings.")
-            elif st.engine == 'OPENFOAM':
-                msg = ("OpenFOAM steady RANS (k-omega SST, wall functions) at full scale: Cd is used as computed, "
-                       "no calibration. Well-meshed detailed car models typically land within a few percent of the "
-                       "wind tunnel; game models add their own error (missing underbody or grille detail).")
             else:
                 msg = ("Quick CPU preview at a scaled-down Reynolds number: simple shapes read about 25% low to "
                        "18% high, car-like shapes 2-3x (or more) too high. Use it for flow pictures.")
@@ -1546,7 +1314,7 @@ if bpy is not None:
             hr.prop(st, "show_help", icon='TRIA_DOWN' if st.show_help else 'TRIA_RIGHT', emboss=False)
             if st.show_help:
                 hb = L.box()
-                items = {'FLUIDX3D': RESULT_HELP_FX, 'OPENFOAM': RESULT_HELP_OF}.get(st.engine, RESULT_HELP_CPU)
+                items = RESULT_HELP_FX if st.engine == 'FLUIDX3D' else RESULT_HELP_CPU
                 for i, (title, text) in enumerate(items):
                     if i:
                         hb.separator(factor=0.4)
@@ -1597,17 +1365,11 @@ if bpy is not None:
                 row = col.split(factor=0.38)
                 row.label(text=h.get('case', '?')[:18])
                 r = row.split(factor=0.36)
-                q = str(h.get('quality', '')).title()
-                if h.get('engine') == 'OPENFOAM':
-                    q = "OF " + {'Standard': 'Std'}.get(q, q)
-                r.label(text=q[:8])
+                r.label(text=str(h.get('quality', '')).title()[:8] + (" W" if h.get('wheels') else ""))
                 cd, cal = h.get('cd', 0.0), h.get('cal', 0.0)
-                if h.get('engine') == 'OPENFOAM':
-                    r.label(text="%.3f" % cd)
-                else:
-                    r.label(text=("%.3f (%.2f)" % (cd * cal, cd)) if cal else ("- (%.2f)" % cd))
-            if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
-                L.label(text="OF = OpenFOAM: Cd needs no calibration")
+                r.label(text=("%.3f (%.2f)" % (cd * cal, cd)) if cal else ("- (%.2f)" % cd))
+            if any(h.get('wheels') for h in hist[-12:]):
+                L.label(text="W = spinning wheels on the moving road")
             L.operator("slipstream.clear_history", icon='TRASH')
 
     class SLIPSTREAM_PT_visuals(bpy.types.Panel):
@@ -1669,7 +1431,7 @@ if bpy is not None:
         _abort_run(kill=True)
         LAST.clear()
 
-    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
+    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
                SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)
 
     def register():

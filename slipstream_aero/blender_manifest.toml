@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "slipstream_aero"
-version = "0.5.1"
+version = "0.4.0"
 name = "Slipstream Aero"
-tagline = "Virtual wind tunnel: FluidX3D GPU, OpenFOAM or CPU preview"
+tagline = "Virtual wind tunnel: FluidX3D on the GPU or a quick CPU preview"
 maintainer = "Slipstream Aero port"
 type = "add-on"
 website = "https://github.com/cekuhnen/Slipstream"
@@ -16,4 +16,4 @@ copyright = ["2026 Claas Kuhnen (original Slipstream)"]
 
 [permissions]
 network = "Downloads FluidX3D from GitHub on first use"
-files = "Builds FluidX3D locally and writes OpenFOAM cases; exchanges case files with both solvers"
+files = "Builds FluidX3D in a local folder and exchanges case files with it"

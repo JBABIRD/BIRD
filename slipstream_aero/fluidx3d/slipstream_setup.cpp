@@ -7,7 +7,9 @@
 // Virtual wind tunnel for one solid body exported from Blender:
 //   * flow along +y, z up, x across (FluidX3D convention); body already placed in lattice coordinates by Blender
 //   * equilibrium (TYPE_E) inflow/outflow on all open faces, optional moving or fixed road at z=0
-//   * Smagorinsky LES (SUBGRID), force on the body by summing the force field over TYPE_S|TYPE_X cells
+//   * optional spinning wheels (found by the add-on): wheel cells move like a wheel rolling on the moving road
+//   * Smagorinsky LES (SUBGRID), force on the body by summing the force field over TYPE_S|TYPE_X cells (still) and
+//     TYPE_S|TYPE_Y cells (spinning wheels), the latter corrected for the wall motion (see wheel_corr)
 //   * time-averaged velocity/density on a down-sampled grid + averaged density at surface probe points
 // Run parameters come from bin/slipstream_case.txt so the executable is compiled only once.
 // Required in defines.hpp: FP16S or FP16C, FORCE_FIELD, EQUILIBRIUM_BOUNDARIES, MOVING_BOUNDARIES, SUBGRID
@@ -16,6 +18,7 @@
 #include <fstream>
 #include <map>
 #include <cstring>
+#include <sstream>
 
 #ifndef BENCHMARK
 static std::map<string, string> slip_case;
@@ -68,9 +71,10 @@ void main_setup() { // Slipstream Aero wind tunnel; required extensions in defin
 		body = read_stl(dir+"model.stl"); // already scaled and positioned in lattice coordinates by Blender
 		lbm.voxelize_mesh_on_device(body, TYPE_S|TYPE_X);
 	}
-	// moving road: the model's wheels cannot roll (one rigid mesh), and road sliding at full speed under a still body
-	// in a gap of only a few cells is unstable (tested on a car: density blow-up next to the axles); so the road stands
-	// still wherever the body is within `still` cells above it - by default under the body's whole footprint
+	// moving road: with still wheels, road sliding at full speed under the tyres is unstable (tested on a car: density
+	// blow-up next to the axles); so without spinning wheels the road stands still wherever the body is within `still`
+	// cells above it - by default under the body's whole footprint. With spinning wheels the add-on writes road_still=0:
+	// the tyres move with the road where they touch it, and the road moves everywhere, as on a real rolling road.
 	const uint still = slip_case.count("road_still")>0u ? (uint)slip_u("road_still") : Nz;
 	vector<uchar> near_body((size_t)Nx*(size_t)Ny, 0u);
 	if(ground==1u) parallel_for((ulong)Nx*(ulong)Ny, [&](ulong c) {
@@ -84,11 +88,139 @@ void main_setup() { // Slipstream Aero wind tunnel; required extensions in defin
 		if(x==0u||x==Nx-1u||y==0u||y==Ny-1u||z==Nz-1u||(ground==0u&&z==0u)) lbm.flags[n] = TYPE_E;
 	});
 
+	// spinning wheels: every body cell inside a wheel cylinder (axle along x) gets u = omega x r with omega = lbm_u/r,
+	// so the tyre bottom moves with the road (+y) and the top against the wind (-y). FluidX3D treats solid cells with
+	// a velocity as moving walls (MOVING_BOUNDARIES); cells deep inside the wheel are reset to 0 by FluidX3D itself.
+	const uint wheel_count = (ground==1u&&slip_case.count("wheels")>0u) ? (uint)slip_u("wheels") : 0u;
+	ulong wheel_cells = 0ull, plinth_cells = 0ull;
+	double corr[3] = { 0.0, 0.0, 0.0 }; // momentum the moving walls put into the air per step (see below)
+	vector<ulong> moving_cells; // body cells given a velocity here (wheels and road contact)
+	for(uint w=0u; w<wheel_count; w++) {
+		std::istringstream ws(slip_get("wheel"+to_string(w)));
+		float cx=0.0f, cy=0.0f, cz=0.0f, r=1.0f, x0=0.0f, x1=0.0f;
+		ws>>cx>>cy>>cz>>r>>x0>>x1;
+		if(!(r>1.0f)) continue;
+		const float omega = lbm_u/r, rr = sq(r+0.5f); // the tyre only: wider would include the static wheel arch
+		x0 -= 1.0f; x1 += 1.0f; // the voxelized tyre is about one cell wider than the tread measured on the mesh
+		// only the tyre ring spins (outer third of the radius, about the sidewall height); the rim stands still. A
+		// spinning rim next to the still hub and brakes wound itself up in the rim cavity (tested: blow-up after ~1000
+		// steps), and the tyre carries most of the rotation effect
+		const float ri2 = sq(0.66f*r);
+		const int xa=max(0, (int)floor(x0-1.0f)), xb=min((int)Nx-1, (int)ceil(x1+1.0f));
+		const int ya=max(0, (int)floor(cy-r-2.0f)), yb=min((int)Ny-1, (int)ceil(cy+r+2.0f));
+		const int za=max(1, (int)floor(cz-r-2.0f)), zb=min((int)Nz-1, (int)ceil(cz+r+2.0f));
+		for(int z=za; z<=zb; z++) for(int y=ya; y<=yb; y++) for(int x=xa; x<=xb; x++) {
+			const ulong n = (ulong)x+((ulong)y+(ulong)z*(ulong)Ny)*(ulong)Nx;
+			if(lbm.flags[n]!=(TYPE_S|TYPE_X)) continue;
+			if((float)x<x0-0.5f||(float)x>x1+0.5f) continue;
+			const float dy=(float)y-cy, dz=(float)z-cz;
+			if(sq(dy)+sq(dz)>rr||sq(dy)+sq(dz)<ri2) continue; // the tyre ring only (see ri2)
+			lbm.u.x[n] = 0.0f;
+			lbm.u.y[n] = -omega*dz;
+			lbm.u.z[n] =  omega*dy;
+			moving_cells.push_back(n);
+			wheel_cells++;
+		}
+		// contact plinth: the wedge between tyre and road (gap < 2 cells) cannot be resolved; air dragged into it by
+		// both surfaces piles up and blows up the run within ~50 steps. Fill it with solid moving with the road, as
+		// rolling-road CFD does with a small plinth under each contact patch.
+		for(int y=ya; y<=yb; y++) for(int x=xa; x<=xb; x++) {
+			if((float)x<x0-0.5f||(float)x>x1+0.5f) continue;
+			const float dy = (float)y-cy;
+			if(fabs(dy)>=r) continue;
+			const float bottom = cz-sqrt(sq(r)-sq(dy)); // tyre surface height above this cell column
+			if(bottom>3.5f) continue; // road top is at z=0.5: fill columns where the gap is under 3 cells
+			for(int z=1; (float)z<bottom; z++) {
+			const ulong n = (ulong)x+((ulong)y+(ulong)z*(ulong)Ny)*(ulong)Nx;
+			if(lbm.flags[n]&TYPE_S) continue; // tyre cell already
+			lbm.flags[n] = TYPE_S|TYPE_X;
+			lbm.u.x[n] = 0.0f; lbm.u.y[n] = lbm_u; lbm.u.z[n] = 0.0f;
+			moving_cells.push_back(n);
+			plinth_cells++;
+			}
+		}
+	}
+	if(wheel_count>0u) { // with the road moving everywhere, nothing may stand still on it: any body cell resting on the
+		// road (squashed tyre edges, a cell of voxelization overhang) moves exactly with the road
+		ulong contact = 0ull;
+		for(uint y=0u; y<Ny; y++) for(uint x=0u; x<Nx; x++) {
+			const ulong n = (ulong)x+((ulong)y+1ull*(ulong)Ny)*(ulong)Nx; // z = 1, directly on the road
+			if(lbm.flags[n]!=(TYPE_S|TYPE_X)) continue;
+			lbm.u.x[n] = 0.0f; lbm.u.y[n] = lbm_u; lbm.u.z[n] = 0.0f;
+			moving_cells.push_back(n);
+			contact++;
+		}
+		// Spinning surfaces closer than 2 cells to static bodywork (wheel arch, sills, suspension) stay still: a moving
+		// and a still wall 1-2 cells apart is a shear the lattice cannot hold at the real Reynolds number (tested: blow-
+		// up within ~40 steps in the gaps beside the tyre). The exposed part of the wheel - mainly the lower half
+		// below the arch - keeps rolling.
+		ulong held = 0ull;
+		{
+			vector<uchar> is_moving(lbm.get_N(), 0u);
+			for(const ulong n : moving_cells) is_moving[n] = 1u;
+			vector<ulong> keep;
+			keep.reserve(moving_cells.size());
+			for(const ulong n : moving_cells) {
+				uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+				bool near_static = false;
+				for(int k=-2; k<=2&&!near_static; k++) for(int j=-2; j<=2&&!near_static; j++) for(int i=-2; i<=2&&!near_static; i++) {
+					const int X=(int)x+i, Y=(int)y+j, Z=(int)z+k;
+					if(X<0||Y<0||Z<0||X>=(int)Nx||Y>=(int)Ny||Z>=(int)Nz) continue;
+					const ulong m = (ulong)X+((ulong)Y+(ulong)Z*(ulong)Ny)*(ulong)Nx;
+					near_static = lbm.flags[m]==(TYPE_S|TYPE_X)&&!is_moving[m];
+				}
+				if(near_static) { lbm.u.x[n] = 0.0f; lbm.u.y[n] = 0.0f; lbm.u.z[n] = 0.0f; held++; }
+				else keep.push_back(n);
+			}
+			moving_cells.swap(keep);
+		}
+		// A voxelized wheel is a staircase: omega x r runs along the real tyre surface but partly through the cell
+		// faces, so the wall would pump air into the narrow gaps around the tyre (tested: density blow-up within
+		// ~100 steps in the 1-cell pocket behind the tyre). Keep only the part of each cell's velocity that runs
+		// along its own surface; the surface normal points to the air neighbours of the cell.
+		for(const ulong n : moving_cells) {
+			uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+			float nx=0.0f, ny=0.0f, nz=0.0f;
+			for(int k=-1; k<=1; k++) for(int j=-1; j<=1; j++) for(int i=-1; i<=1; i++) {
+				const int a = abs(i)+abs(j)+abs(k);
+				if(a==0||a==3) continue; // D3Q19 neighbours
+				const int X=(int)x+i, Y=(int)y+j, Z=(int)z+k;
+				if(X<0||Y<0||Z<0||X>=(int)Nx||Y>=(int)Ny||Z>=(int)Nz) continue;
+				if(!(lbm.flags[(ulong)X+((ulong)Y+(ulong)Z*(ulong)Ny)*(ulong)Nx]&TYPE_S)) { nx += (float)i; ny += (float)j; nz += (float)k; }
+			}
+			const float l = sqrt(sq(nx)+sq(ny)+sq(nz));
+			if(l<1E-6f) continue; // inside the wheel (FluidX3D resets those to 0) or air on opposite sides
+			nx /= l; ny /= l; nz /= l;
+			const float un = lbm.u.x[n]*nx+lbm.u.y[n]*ny+lbm.u.z[n]*nz;
+			lbm.u.x[n] -= un*nx; lbm.u.y[n] -= un*ny; lbm.u.z[n] -= un*nz;
+		}
+		// Moving cells get their own marker, so their force can be corrected: FluidX3D's force field is 2x the momentum
+		// streaming into a solid cell, which is right for still walls. A moving wall also sends 6*w_i*(c_i.u) back
+		// along every link c_i into the air (Ladd bounce-back, wall density 1); summed over all links, that is a
+		// constant momentum the force field counts as if the air had pushed it. corr = sum of 6*w_i*(c_i.u)*c_i.
+		for(const ulong n : moving_cells) {
+			lbm.flags[n] = TYPE_S|TYPE_Y;
+			uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+			const float ux=lbm.u.x[n], uy=lbm.u.y[n], uz=lbm.u.z[n];
+			for(int k=-1; k<=1; k++) for(int j=-1; j<=1; j++) for(int i=-1; i<=1; i++) {
+				const int a = abs(i)+abs(j)+abs(k);
+				if(a==0||a==3) continue;
+				const int X=(int)x+i, Y=(int)y+j, Z=(int)z+k;
+				if(X<0||Y<0||Z<0||X>=(int)Nx||Y>=(int)Ny||Z>=(int)Nz) continue;
+				if(lbm.flags[(ulong)X+((ulong)Y+(ulong)Z*(ulong)Ny)*(ulong)Nx]&TYPE_S) continue;
+				const double w = a==1 ? 1.0/18.0 : 1.0/36.0, cu = (double)i*ux+(double)j*uy+(double)k*uz;
+				corr[0] += 6.0*w*cu*(double)i; corr[1] += 6.0*w*cu*(double)j; corr[2] += 6.0*w*cu*(double)k;
+			}
+		}
+		print_info("SLIPSTREAM wheels="+to_string(wheel_count)+" cells="+to_string(wheel_cells)+" plinth="+to_string(plinth_cells)+" contact="+to_string(contact)+" held_still="+to_string(held));
+	}
+
 	// ------------------------------------------------------------------------- frontal area and probe cells
 	ulong frontal = 0ull;
 	for(uint z=0u; z<Nz; z++) for(uint x=0u; x<Nx; x++) {
 		for(uint y=0u; y<Ny; y++) {
-			if(lbm.flags[(ulong)x+((ulong)y+(ulong)z*(ulong)Ny)*(ulong)Nx]==(TYPE_S|TYPE_X)) { frontal++; break; }
+			const uchar f = lbm.flags[(ulong)x+((ulong)y+(ulong)z*(ulong)Ny)*(ulong)Nx];
+			if(f==(TYPE_S|TYPE_X)||f==(TYPE_S|TYPE_Y)) { frontal++; break; }
 		}
 	}
 	// probes: one lattice cell per surface vertex (the first air cell next to it), chosen by the add-on
@@ -123,12 +255,13 @@ void main_setup() { // Slipstream Aero wind tunnel; required extensions in defin
 	{
 		std::ofstream info(dir+"info.txt");
 		info<<"frontal_cells="<<frontal<<"\nnx="<<Nx<<"\nny="<<Ny<<"\nnz="<<Nz<<"\nds="<<ds<<"\nprobes="<<probe_cell.size()<<"\n";
+		if(wheel_count>0u) info<<"wheels="<<wheel_count<<"\nwheel_corr="<<corr[0]<<" "<<corr[1]<<" "<<corr[2]<<"\n";
 	}
 	std::ofstream forces(dir+"forces.csv");
 	std::ofstream dbg_forces; if(debug) { dbg_forces.open(dir+"force_parity.csv"); dbg_forces<<"t,Fy_odd,Fy_even\n"; }
 	vector<double> cv_flux(Ny, 0.0); // debug: instantaneous momentum + pressure flux through every flow plane
 	uint cv_samples = 0u;
-	forces<<"t,Fx,Fy,Fz\n";
+	forces<<(wheel_count>0u ? "t,Fx,Fy,Fz,Mx,My,Mz\n" : "t,Fx,Fy,Fz\n"); // M = raw force on the spinning wheel cells
 	print_info("SLIPSTREAM start frontal="+to_string(frontal)+" N="+to_string(lbm.get_N()));
 
 	// ------------------------------------------------------------------------------------------- main loop
@@ -142,15 +275,41 @@ void main_setup() { // Slipstream Aero wind tunnel; required extensions in defin
 		// (esoteric-pull) streaming, the force field of solid cells read on even steps is badly scattered (tested:
 		// Cd 0.44 +- 3.7 on even vs 0.51 +- 0.08 on odd steps for the same flow)
 		const float3 F = lbm.object_force(TYPE_S|TYPE_X); // lattice units; drag along +y
+		const float3 M = wheel_count>0u ? lbm.object_force(TYPE_S|TYPE_Y) : float3(0.0f, 0.0f, 0.0f); // same (odd) step
 		const ulong t = lbm.get_t();
 		if(debug) { // compare with the force on the next (even) step
 			lbm.run(1u, T_total+1ull);
 			const float3 Fe = lbm.object_force(TYPE_S|TYPE_X);
 			dbg_forces<<t<<","<<F.y<<","<<Fe.y<<"\n";
 		}
-		forces<<t<<","<<F.x<<","<<F.y<<","<<F.z<<"\n";
+		if(wheel_count>0u) forces<<t<<","<<F.x<<","<<F.y<<","<<F.z<<","<<M.x<<","<<M.y<<","<<M.z<<"\n";
+		else forces<<t<<","<<F.x<<","<<F.y<<","<<F.z<<"\n";
 		forces.flush();
-		if(slip_bad(F.x)||slip_bad(F.y)||slip_bad(F.z)) { print_info("SLIPSTREAM error: simulation became unstable (NaN)"); break; }
+		if(debug) { // where is the flow fastest? (finds the cell an instability starts from)
+			lbm.u.read_from_device();
+			float um = 0.0f; ulong nm = 0ull;
+			for(ulong n=0ull; n<lbm.get_N(); n++) {
+				if(lbm.flags[n]&(TYPE_S|TYPE_E)) continue;
+				const float v = sq(lbm.u.x[n])+sq(lbm.u.y[n])+sq(lbm.u.z[n]);
+				if(slip_bad(v)||v>um) { um = slip_bad(v) ? 1E9f : v; nm = n; if(slip_bad(v)) break; }
+			}
+			uint x=0u, y=0u, z=0u; lbm.coordinates(nm, x, y, z);
+			std::ofstream mf(dir+"umax.csv", std::ios::app);
+			mf<<t<<","<<sqrt(um)<<","<<x<<","<<y<<","<<z<<"\n";
+		}
+		if(slip_bad(F.x)||slip_bad(F.y)||slip_bad(F.z)||slip_bad(M.x)||slip_bad(M.y)||slip_bad(M.z)) {
+			print_info("SLIPSTREAM error: simulation became unstable (NaN)");
+			lbm.u.read_from_device();
+			ulong bad = 0ull; uint lo[3] = { Nx, Ny, Nz }, hi[3] = { 0u, 0u, 0u };
+			for(ulong n=0ull; n<lbm.get_N(); n++) {
+				if(!slip_bad(lbm.u.y[n])) continue;
+				uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+				bad++; lo[0]=min(lo[0], x); lo[1]=min(lo[1], y); lo[2]=min(lo[2], z); hi[0]=max(hi[0], x); hi[1]=max(hi[1], y); hi[2]=max(hi[2], z);
+			}
+			std::ofstream uf(dir+"unstable.txt");
+			uf<<"t="<<t<<"\nnan_cells="<<bad<<"\nlo="<<lo[0]<<" "<<lo[1]<<" "<<lo[2]<<"\nhi="<<hi[0]<<" "<<hi[1]<<" "<<hi[2]<<"\n";
+			break;
+		}
 		if(t>=T_avg&&((t-T_avg)/report_every)%max((ulong)1u, avg_every/report_every)==(ulong)0u) {
 			lbm.u.read_from_device();
 			lbm.rho.read_from_device();

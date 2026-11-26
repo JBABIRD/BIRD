@@ -1,61 +1,11 @@
-# Slipstream Aero for Blender (v0.5.1)
+# Slipstream Aero for Blender (v0.3.6)
 
-A virtual wind tunnel inside Blender with three engines:
+A virtual wind tunnel inside Blender with two engines:
 
 | Engine | What it is | Use it for |
 |---|---|---|
 | **FluidX3D (GPU)** – default | [FluidX3D](https://github.com/ProjectPhysX/FluidX3D) by Dr. Moritz Lehmann: GPU lattice Boltzmann LES at the **real Reynolds number**, tens of millions of cells | drag/lift numbers worth comparing, detailed flow |
-| **OpenFOAM (accurate, CPU)** – new in v0.5 | [OpenFOAM v2606](https://www.openfoam.com) (openfoam.com, GPL) in WSL2: snappyHexMesh + steady RANS (k-ω SST, wall functions) at full scale | absolute drag **without calibration**, spinning wheels, final numbers |
 | **Quick Preview (CPU)** | NumPy port of [Slipstream](https://github.com/cekuhnen/Slipstream) by Claas Kuhnen | flow pictures in seconds, no GPU or compiler needed |
-
-## OpenFOAM engine (v0.5)
-
-### One-time setup (Windows)
-1. **WSL2 with Ubuntu:** open PowerShell *as administrator* and run `wsl --install -d Ubuntu-24.04`. Restart if asked,
-   then open "Ubuntu" from the Start menu once and create a Linux user name and password.
-2. **OpenFOAM v2606** (from openfoam.com), in the Ubuntu window:
-   ```
-   curl -s https://dl.openfoam.com/add-debian-repo.sh | sudo bash
-   sudo apt-get install -y openfoam2606-default
-   ```
-3. In Blender choose the engine **OpenFOAM** and press **Check OpenFOAM**. It should report the version, the
-   processors and the memory WSL can use.
-4. **Memory:** WSL gets half of the PC's memory by default. Standard needs about 12 GB, Fine about 35 GB. To give WSL
-   more, create `%UserProfile%\.wslconfig` with
-   ```
-   [wsl2]
-   memory=48GB
-   ```
-   and run `wsl --shutdown` once.
-
-### What a run does
-1. **Geometry:** the selected meshes are taken in real-world size. Interior parts (seats, engine bay, hidden geometry)
-   are left out (*Outer Skin Only*), the tyres are found where the model touches the ground (no part names needed) and
-   get their own patches, and the frontal area is measured.
-2. **Case:** a complete OpenFOAM case is written to `%LOCALAPPDATA%\SlipstreamAero\openfoam\<model>`:
-   tunnel 10 car lengths long (3 in front), blockage about 1.5 %; ground plane 1 cm above the tyre bottoms (contact
-   patch); refinement around the car, the underbody and the wake; 2–3 boundary layers.
-3. **Run** (inside WSL, in `~/slipstream_openfoam/<model>`): blockMesh → snappyHexMesh → potentialFoam → simpleFoam,
-   in parallel on the chosen number of cores. The road moves at the air speed and the tyres turn at road speed
-   (rotating wall) when *Spinning Wheels* is on.
-4. **Results:** Cd, Cl, Cs averaged over the last 30 % of the iterations; time-averaged pressure on the car's surface
-   (vertex colours); velocity and pressure on a grid around the car for streamlines and the slice plane. Logs and the
-   raw results are copied back next to the case (`logs`, `postProcessing`).
-
-### Presets
-| Quality | Cells (estimate) | Surface cells | Iterations | Typical time on 8 cores |
-|---|---|---|---|---|
-| Draft | ~3 M | 10–20 mm | 800 | well under an hour |
-| Standard | ~8 M | 7.5–15 mm | 1500 | a few hours |
-| Fine | ~25 M | 5–10 mm | 2500 | for the 32-core tower |
-
-*Stop* while solving makes OpenFOAM write and finish: you get results from the iterations so far.
-
-### Notes
-* Steady RANS gives an average flow; the ± and *Settled* show how much the drag still moves.
-* Game and Sketchfab models: a flat underbody or closed grille changes the real drag by much more than the solver
-  error, as with the other engines.
-* The times above are rough until measured on your machines.
 
 ## Requirements for the FluidX3D engine
 * A GPU with OpenCL (NVIDIA, AMD or Intel; current driver).
@@ -166,8 +116,6 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
 * **CPU preview**: scaled-down Reynolds number. Car-like shapes read 2–3× (or more) too high. Use it for pictures.
 
 ## Licences
-* **OpenFOAM** (openfoam.com) is free software under the GNU GPL v3. It is not bundled or modified: you install it in
-  WSL yourself, and the add-on only writes input files for it and reads its output.
 * Slipstream Aero add-on code: MIT (see LICENSE). The CPU solver is a port of Slipstream (MIT, Claas Kuhnen).
 * **FluidX3D is not included.** It is downloaded from its official repository and used under its own licence:
   free for public research, education and personal use; **no commercial and no military use**; altered versions

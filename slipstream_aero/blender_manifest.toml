@@ -1,18 +1,18 @@
 schema_version = "1.0.0"
 
 id = "slipstream_aero"
-version = "0.5.4"
-name = "Slipstream Aero"
+version = "0.5.5"
+name = "BIRD"
 tagline = "Virtual wind tunnel: FluidX3D GPU, OpenFOAM or CPU preview"
-maintainer = "Slipstream Aero port"
+maintainer = "JBABIRD"
 type = "add-on"
-website = "https://github.com/cekuhnen/Slipstream"
+website = "https://github.com/JBABIRD/BIRD"
 tags = ["Physics", "Mesh"]
 
 blender_version_min = "4.2.0"
 
 license = ["SPDX:MIT"]
-copyright = ["2026 Claas Kuhnen (original Slipstream)"]
+copyright = ["2026 JBABIRD", "2026 Claas Kuhnen (original Slipstream)"]
 
 [permissions]
 network = "Downloads FluidX3D from GitHub on first use"

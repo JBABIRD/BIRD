@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Slipstream Aero for Blender - virtual wind tunnel.
+# BIRD for Blender - virtual wind tunnel (formerly "Slipstream Aero").
 #   * Main engine: FluidX3D (GPU lattice Boltzmann, https://github.com/ProjectPhysX/FluidX3D, (c) Dr. Moritz Lehmann).
 #     FluidX3D is not bundled: the add-on downloads and builds it on the user's machine, under its own license
 #     (non-commercial use only).
@@ -9,11 +9,11 @@
 #     (https://github.com/cekuhnen/Slipstream, (c) 2026 Claas Kuhnen, MIT License).
 
 bl_info = {
-    "name": "Slipstream Aero",
+    "name": "BIRD",
     "author": "Slipstream port by Claas Kuhnen's design; GPU engine FluidX3D by Moritz Lehmann",
     "version": (0, 2, 0),
     "blender": (4, 2, 0),
-    "location": "3D Viewport > Sidebar (N) > Slipstream",
+    "location": "3D Viewport > Sidebar (N) > BIRD",
     "description": "Virtual wind tunnel (FluidX3D on the GPU, or a quick CPU preview): streamlines, surface pressure, "
                    "flow slices and drag/lift",
     "category": "Physics",
@@ -1679,7 +1679,7 @@ if bpy is not None:
     class SLIPSTREAM_OT_reset(bpy.types.Operator):
         bl_idname = "slipstream.reset"
         bl_label = "Reset"
-        bl_description = ("Stop any run, clear the results and put every Slipstream setting back to its default "
+        bl_description = ("Stop any run, clear the results and put every BIRD setting back to its default "
                           "(Slipstream objects in the scene are kept; use the bin button in Visuals to delete them)")
 
         def invoke(self, context, event):
@@ -1711,7 +1711,7 @@ if bpy is not None:
     class SLIPSTREAM_PT_main(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "Slipstream"
+        bl_category = "BIRD"
         bl_label = "Wind Tunnel"
 
         def draw(self, context):
@@ -1795,7 +1795,7 @@ if bpy is not None:
     class SLIPSTREAM_PT_results(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "Slipstream"
+        bl_category = "BIRD"
         bl_label = "Results"
         bl_parent_id = "SLIPSTREAM_PT_main"
 
@@ -1889,7 +1889,7 @@ if bpy is not None:
     class SLIPSTREAM_PT_history(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "Slipstream"
+        bl_category = "BIRD"
         bl_label = "Compare Runs"
         bl_parent_id = "SLIPSTREAM_PT_main"
         bl_options = {'DEFAULT_CLOSED'}
@@ -1931,7 +1931,7 @@ if bpy is not None:
     class SLIPSTREAM_PT_visuals(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "Slipstream"
+        bl_category = "BIRD"
         bl_label = "Visuals"
         bl_parent_id = "SLIPSTREAM_PT_main"
         bl_options = {'DEFAULT_CLOSED'}

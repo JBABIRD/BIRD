@@ -1,4 +1,8 @@
-# Slipstream Aero for Blender (v0.5.4)
+# BIRD – virtual wind tunnel for Blender (v0.5.5)
+
+Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
+the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
+results made with earlier versions keep working.
 
 A virtual wind tunnel inside Blender with three engines:
 
@@ -74,7 +78,7 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 ## Use
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
-2. Sidebar (N) > **Slipstream**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
+2. Sidebar (N) > **BIRD**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
 4. Results go into a **Slipstream (model name)** collection, one per tested model, so several cars can sit in one
    scene. The *Compare Runs* panel lists every finished run (model, quality, calibrated and raw Cd):
@@ -176,7 +180,7 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
 ## Licences
 * **OpenFOAM** (openfoam.com) is free software under the GNU GPL v3. It is not bundled or modified: you install it in
   WSL yourself, and the add-on only writes input files for it and reads its output.
-* Slipstream Aero add-on code: MIT (see LICENSE). The CPU solver is a port of Slipstream (MIT, Claas Kuhnen).
+* BIRD add-on code: MIT (see LICENSE). The CPU solver is a port of Slipstream (MIT, Claas Kuhnen).
 * **FluidX3D is not included.** It is downloaded from its official repository and used under its own licence:
   free for public research, education and personal use; **no commercial and no military use**; altered versions
   must be marked as such. The setup file this add-on installs is marked as an altered file. See FluidX3D's

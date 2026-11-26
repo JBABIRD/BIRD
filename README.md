@@ -1,4 +1,4 @@
-# BIRD – Slipstream Aero for Blender
+# BIRD – a virtual wind tunnel for Blender
 
 A virtual wind tunnel inside Blender: select a car (or any model), press **Run**, and get drag and lift
 coefficients, streamlines, a pressure-coloured surface and a velocity slice plane, all as Blender objects.
@@ -34,7 +34,7 @@ models leave out (underbody detail, grille openings). Comparing variants of the 
 
 ## Screenshots
 
-**The add-on in Blender.** The *Slipstream* tab in the sidebar holds the wind tunnel settings and the results
+**The add-on in Blender.** The *BIRD* tab in the sidebar holds the wind tunnel settings and the results
 (calibrated Cd, drag force and power, lift, Reynolds number). The model shows the *Slipstream Pressure* material, and
 the color bar in the bottom right of the 3D view gives the Cp value of each colour and the pressure in pascals.
 
@@ -60,7 +60,7 @@ Branch `archive/v0.4.0-fluidx3d-spinning-wheels` keeps a shelved experiment (rot
 
 1. Zip the `slipstream_aero` folder (the zip must contain the folder).
 2. Blender → Edit → Preferences → Get Extensions → ⌄ → **Install from Disk…** → choose the zip.
-3. The panel is in the 3D viewport sidebar (N) → **Slipstream**.
+3. The panel is in the 3D viewport sidebar (N) → **BIRD**.
 
 ## Licences
 

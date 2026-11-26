@@ -3,6 +3,8 @@
 A virtual wind tunnel inside Blender: select a car (or any model), press **Run**, and get drag and lift
 coefficients, streamlines, a pressure-coloured surface and a velocity slice plane, all as Blender objects.
 
+![Surface pressure on four car models, FluidX3D engine](docs/images/four_cars_pressure.jpg)
+
 It started as a Blender port of [cekuhnen/Slipstream](https://github.com/cekuhnen/Slipstream), a browser wind
 tunnel, and grew into an add-on with three engines:
 
@@ -30,12 +32,26 @@ The calibration factor that would match each car exactly averages 0.541 ± 0.060
 DrivAerML factor the add-on uses (0.537): no overall bias. The remaining ±11 % scatter comes mostly from what the
 models leave out (underbody detail, grille openings). Comparing variants of the same model is the most reliable use.
 
+## Screenshots
+
+**The add-on in Blender.** The *Slipstream* tab in the sidebar holds the wind tunnel settings and the results
+(calibrated Cd, drag force and power, lift, Reynolds number). The model shows the *Slipstream Pressure* material, and
+the color bar in the bottom right of the 3D view gives the Cp value of each colour and the pressure in pascals.
+
+![Blender with the Slipstream sidebar, the pressure colours on a VW ID.4 and the color bar](docs/images/ui_pressure_colorbar.jpg)
+
+**Streamlines and surface pressure** on the VW ID.4 (FluidX3D, Fine). Streamlines are coloured by speed, the body by
+pressure: the air piles up at the front (red) and speeds up over the edges of the bonnet and roof (blue, suction).
+
+![Streamlines over the VW ID.4 with the surface pressure colours](docs/images/id4_streamlines_pressure.jpg)
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `slipstream_aero/` | The Blender extension (Blender 4.2+ / 5.x). Zip this folder to install it. Its own [README](slipstream_aero/README.md) covers installation, use, the engines and accuracy. |
 | `slipstream_aero/fluidx3d/` | `slipstream_setup.cpp`, the altered FluidX3D setup file the add-on compiles into its private FluidX3D checkout, with FluidX3D's licence. |
+| `docs/images/` | The pictures in this README. |
 | `tests/` | Offline tests: CPU solver, FluidX3D case round trip against a mock FluidX3D, OpenFOAM case generation and the full OpenFOAM run pipeline against a fake OpenFOAM. See [tests/README](tests/README.md). |
 
 Branch `archive/v0.4.0-fluidx3d-spinning-wheels` keeps a shelved experiment (rotating wheels inside FluidX3D).

@@ -1,4 +1,4 @@
-# BIRD – virtual wind tunnel for Blender (v0.5.8)
+# BIRD – virtual wind tunnel for Blender (v0.5.9)
 
 Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
 the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
@@ -89,7 +89,8 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
      inside the model take the colour of the nearest air, and the model hides them.
    * **Planes picked on the model** (v0.5.6): in Visuals, press **Y plane**, **Z plane** or **X plane** and click on
      the model; every click adds a plane through that point: Y = cross-section across the flow, Z = horizontal,
-     X = lengthwise (for a model whose nose points along Y). Esc or right-click ends picking. The planes show the
+     X = lengthwise (for a model whose nose points along Y). While picking, the Y / Z / X buttons or keys switch
+     the plane (the active one is highlighted); Esc or right-click ends picking. The planes show the
      region around the model, are coloured like the slice (*Show*: speed, pressure or swirl) and are rebuilt by
      *Update Visuals*; the bin button removes them all. Below the buttons, **Planes** shows or hides all of them at once
      (viewport and render), and the list has an eye, a camera and a ✕ for each plane (v0.5.7). The flow data of the last run is kept on disk

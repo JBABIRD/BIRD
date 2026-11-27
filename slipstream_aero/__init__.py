@@ -1883,11 +1883,30 @@ if bpy is not None:
             _restore_materials()
             return {'FINISHED'}
 
+    PICKER = {}  # the running plane picker: the Y/Z/X buttons switch it instead of starting a second one
+    PICK_LABEL = dict(FRONT="cross-section (Y)", TOP="horizontal (Z)", SIDE="lengthwise (X)")
+    PICK_KEYS = {'Y': 'FRONT', 'Z': 'TOP', 'X': 'SIDE'}
+
+    def _picker_axis():
+        """Axis of the running plane picker, or None."""
+        op = PICKER.get('op')
+        if op is None:
+            return None
+        try:
+            return op._axis
+        except (ReferenceError, AttributeError):
+            PICKER.clear()
+            return None
+
+    def _inside(r, event):
+        return r.x <= event.mouse_x < r.x + r.width and r.y <= event.mouse_y < r.y + r.height
+
     class SLIPSTREAM_OT_add_plane(bpy.types.Operator):
         bl_idname = "slipstream.add_plane"
         bl_label = "Add Plane"
         bl_description = ("Click on the model to add a flow plane through that point. Keep clicking to add more; "
-                          "Esc or right-click to finish. Colours follow 'Show' (speed, pressure or swirl)")
+                          "switch the plane with the Y / Z / X buttons or keys; Esc or right-click to finish. "
+                          "Colours follow 'Show' (speed, pressure or swirl)")
         bl_options = {'REGISTER', 'UNDO'}
 
         axis: EnumProperty(name="Plane", items=[
@@ -1900,72 +1919,98 @@ if bpy is not None:
             st = context.scene.slipstream
             return not RUN and (bool(LAST) or bool(st.result_file and os.path.exists(st.result_file)))
 
+        def _status(self, context):
+            try:
+                context.workspace.status_text_set(
+                    "BIRD: click on the model to add a %s plane  \u00b7  Y / Z / X: change plane  \u00b7  "
+                    "Esc / right-click: done" % PICK_LABEL[self._axis])
+            except Exception:
+                pass
+            _redraw_views()
+
         def invoke(self, context, event):
+            if _picker_axis() is not None:  # a picker is already running: switch its plane instead
+                PICKER['op']._axis = self.axis
+                PICKER['op']._status(context)
+                return {'CANCELLED'}
             st = context.scene.slipstream
             if not _ensure_last(st) or LAST.get('field') is None:
                 self.report({'WARNING'}, "No flow data from the last run: run the simulation first")
                 return {'CANCELLED'}
+            self._axis = self.axis
             self.added = []
+            PICKER['op'] = self
             context.window.cursor_modal_set('EYEDROPPER')
-            context.workspace.status_text_set("BIRD: click on the model to add a %s plane  ·  Esc / right-click: done"
-                                              % dict(FRONT="cross-section (Y)", TOP="horizontal (Z)",
-                                                     SIDE="lengthwise (X)")[self.axis])
+            self._status(context)
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
 
         def _finish(self, context):
+            if PICKER.get('op') is self:
+                PICKER.clear()
             context.window.cursor_modal_restore()
-            context.workspace.status_text_set(None)
+            try:
+                context.workspace.status_text_set(None)
+            except Exception:
+                pass
+            _redraw_views()
             if self.added:
                 self.report({'INFO'}, "Added: " + ", ".join(self.added))
                 return {'FINISHED'}
             return {'CANCELLED'}
 
         def _pick(self, context, event):
+            """(hit location or None, True) for a click in a 3D view's drawing area; (None, False) elsewhere,
+            including the sidebar, toolbar and headers that overlap the drawing area (Region Overlap)."""
             from bpy_extras import view3d_utils
             for area in context.window.screen.areas:
-                if area.type != 'VIEW_3D':
+                if area.type != 'VIEW_3D' or not _inside(area, event):
                     continue
+                win = None
                 for region in area.regions:
-                    if region.type != 'WINDOW':
-                        continue
-                    if not (region.x <= event.mouse_x < region.x + region.width and
-                            region.y <= event.mouse_y < region.y + region.height):
-                        continue
-                    rv3d = area.spaces.active.region_3d
-                    co = (event.mouse_x - region.x, event.mouse_y - region.y)
-                    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, co)
-                    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, co)
-                    dg = context.evaluated_depsgraph_get()
-                    for _ in range(16):  # look through the add-on's own objects (planes, streamlines, tunnel)
-                        hit, loc, nrm, idx, obj, mw = context.scene.ray_cast(dg, origin, direction)
-                        if not hit:
-                            return None, True
-                        if not _is_output(obj):
-                            return loc, True
-                        origin = loc + direction * 1e-3
-                    return None, True
+                    if region.type == 'WINDOW':
+                        win = region
+                    elif region.width > 1 and region.height > 1 and _inside(region, event):
+                        return None, False  # a panel or header over the view: the click belongs to the UI
+                if win is None or not _inside(win, event):
+                    return None, False
+                rv3d = area.spaces.active.region_3d
+                co = (event.mouse_x - win.x, event.mouse_y - win.y)
+                origin = view3d_utils.region_2d_to_origin_3d(win, rv3d, co)
+                direction = view3d_utils.region_2d_to_vector_3d(win, rv3d, co)
+                dg = context.evaluated_depsgraph_get()
+                for _ in range(16):  # look through the add-on's own objects (planes, streamlines, tunnel)
+                    hit, loc, nrm, idx, obj, mw = context.scene.ray_cast(dg, origin, direction)
+                    if not hit:
+                        return None, True
+                    if not _is_output(obj):
+                        return loc, True
+                    origin = loc + direction * 1e-3
+                return None, True
             return None, False
 
         def modal(self, context, event):
-            if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
-                return self._finish(context)
+            if event.value == 'PRESS':
+                if event.type in {'ESC', 'RIGHTMOUSE'}:
+                    return self._finish(context)
+                if event.type in PICK_KEYS and not (event.ctrl or event.alt or event.shift or event.oskey):
+                    self._axis = PICK_KEYS[event.type]
+                    self._status(context)
+                    return {'RUNNING_MODAL'}
             if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
                 loc, inside = self._pick(context, event)
                 if not inside:
-                    return {'PASS_THROUGH'}
+                    return {'PASS_THROUGH'}  # buttons, sidebar, other editors
                 if loc is None:
                     self.report({'WARNING'}, "Nothing hit: click on the model")
                     return {'RUNNING_MODAL'}
                 meta = LAST['meta']
                 g = meta['M'] @ np.array([loc.x, loc.y, loc.z, 1.0])
-                k = int(np.floor(g[PLANE_AXES[self.axis]]))
-                obj = _build_plane(context.scene, LAST['field'], LAST['solid'], meta, self.axis, k,
+                k = int(np.floor(g[PLANE_AXES[self._axis]]))
+                obj = _build_plane(context.scene, LAST['field'], LAST['solid'], meta, self._axis, k,
                                    context.scene.slipstream.slice_mode)
                 if obj is not None:
-                    self.added.append(obj.name.split(' (')[0].replace(PLANE_PREFIX + ' ', ''))
-                    for o in context.selected_objects:
-                        o.select_set(False)
+                    self.added.append(_plane_short(obj.name))
                 return {'RUNNING_MODAL'}
             return {'PASS_THROUGH'}
 
@@ -2327,9 +2372,11 @@ if bpy is not None:
             col = L.column(align=True)
             col.label(text="Add planes by clicking on the model:")
             row = col.row(align=True)
-            row.operator("slipstream.add_plane", text="Y plane", icon='EYEDROPPER').axis = 'FRONT'
-            row.operator("slipstream.add_plane", text="Z plane", icon='EYEDROPPER').axis = 'TOP'
-            row.operator("slipstream.add_plane", text="X plane", icon='EYEDROPPER').axis = 'SIDE'
+            picking = _picker_axis()
+            for lab, ax in (("Y plane", 'FRONT'), ("Z plane", 'TOP'), ("X plane", 'SIDE')):
+                row.operator("slipstream.add_plane", text=lab, icon='EYEDROPPER', depress=(picking == ax)).axis = ax
+            if picking:
+                col.label(text="Picking: click on the model · Esc ends", icon='INFO')
             row.operator("slipstream.remove_planes", text="", icon='TRASH')
             planes = sorted(_plane_objects(), key=lambda o: o.name)
             if planes:
@@ -2376,6 +2423,7 @@ if bpy is not None:
     def _on_load(_):
         _abort_run(kill=True)
         LAST.clear()
+        PICKER.clear()
 
     CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_add_plane, SLIPSTREAM_OT_remove_planes, SLIPSTREAM_OT_remove_plane, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
                SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)

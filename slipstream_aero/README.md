@@ -1,4 +1,4 @@
-# BIRD – virtual wind tunnel for Blender (v0.5.9)
+# BIRD – virtual wind tunnel for Blender (v0.6.1)
 
 Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
 the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
@@ -79,6 +79,8 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
 2. Sidebar (N) > **BIRD**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
+   For FluidX3D with Car calibration, set *Powertrain*: *Electric / closed front* (default) or *Combustion
+   engine* (adds 0.06 for the radiator airflow and rough underbody the model leaves out).
    Under *Real Length* the panel shows the model's measured length (along the flow), width (mirrors included) and
    height (v0.5.8). With *Real Length* 0 the measured length is used; enter the real length to scale the model.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
@@ -137,6 +139,11 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
   air then floods the cabin, and the body comes out hollow (a Lexus ES model: 2.95 m³ instead of 8.3 m³). The add-on
   also voxelizes with a ~1 cm morphological closing and uses that only when it is clearly bigger, so watertight
   models keep exactly the geometry the calibration was measured with. The panel note says when this happened.
+* **Large openings are filled too** (v0.6.0). Some models have openings far too big to seal, for example open wheel
+  arches into an empty engine bay: a Range Rover Velar model came out with a hollow front and rear (6.8 m³ instead of
+  9.8 m³) and read 9-19 % low. Air pockets with the body on all six sides (up, down, front, back, left, right) are
+  then filled. This is used only when it adds more than 10 %: the closed models gain 0-3 % (wheel-arch pockets) and
+  keep their exact geometry, so the calibration still holds. The panel note says when this happened.
 * Surface pressure is measured at every mesh vertex: in the first air cell next to it, searched on both sides
   because downloaded meshes often have flipped normals.
 
@@ -173,18 +180,23 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
   bias depends on the body type: the Ahmed body needs a much stronger correction than a car, so choose the matching
   profile. Lift and pressure colours are not calibrated. Neither FP16C storage nor a lower lattice speed (0.05) changed
   the raw results: the bias comes from the grid resolution and the missing wall model.
-* **Real cars (v0.3.6 check).** Four Sketchfab/game models, Fine, moving road, 100 km/h, Car calibration:
+* **Real cars.** Six Sketchfab/game models, Fine, moving road, Car calibration (100 km/h for the first four,
+  140 km/h for the Range Rovers; Cd was the same at both speeds on the ID.4):
 
-  | Model | Calibrated Cd | Published | Error |
-  |---|---|---|---|
-  | Porsche Taycan | 0.241 | 0.22 | +10% |
-  | Lexus ES 300h (flat underbody) | 0.226 | 0.26 | −13% |
-  | Zeekr 7X 2025 (flat underbody) | 0.265 | 0.247 | +7% |
-  | VW ID.4 2021 (flat underbody) | 0.265 | 0.28 | −5% |
+  | Model | Powertrain | Calibrated Cd | Published | Error |
+  |---|---|---|---|---|
+  | Porsche Taycan | Electric | 0.241 | 0.22 | +10% |
+  | Zeekr 7X 2025 (flat underbody) | Electric | 0.265 | 0.247 | +7% |
+  | VW ID.4 2021 (flat underbody) | Electric | 0.265 | 0.28 | −5% |
+  | Lexus ES 300h (flat underbody) | Combustion (+0.06) | 0.286 | 0.26 | +10% |
+  | Range Rover Velar First Edition 2018 | Combustion (+0.06) | 0.324 | 0.32 (best) – 0.36 (V6) | −5% |
+  | Range Rover L405 (model 10 % oversize; Real Length 5.0 m) | Combustion (+0.06) | 0.334 | 0.34 – 0.35 | −3% |
 
-  The factor that would match each car exactly averages 0.541 ± 0.060, within 1% of the DrivAer factor, so the
-  calibration has no overall bias; the ±11% scatter comes from what the models leave out (underbody, grille
-  openings) and from their frontal area (large mirrors lower the Cd). The ranking between close cars is not reliable.
+  The electric cars match the DrivAer calibration with no overall bias (mean offset −0.008 ± 0.020). The three
+  combustion cars read low by 0.060 ± 0.023 without the Powertrain setting, because the models leave out the
+  radiator airflow and the rough real underbody (exhaust, suspension, tank). *Powertrain: Combustion engine* adds
+  0.06 (v0.6.1); then all six are within ±0.03. The Velar model's body was hollow at the front and rear (open wheel
+  arches into an empty inside) until the v0.6.0 enclosed fill. The ranking between close cars is not reliable.
 * **CPU preview**: scaled-down Reynolds number. Car-like shapes read 2–3× (or more) too high. Use it for pictures.
 
 ## Licences

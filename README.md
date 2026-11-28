@@ -17,20 +17,26 @@ tunnel, and grew into an add-on with three engines:
 Neither FluidX3D nor OpenFOAM is included: the add-on downloads and builds FluidX3D on first use, and OpenFOAM is
 installed by the user in WSL2 (steps in the add-on README).
 
-## Validation (FluidX3D engine, Fine quality, moving road, 100 km/h)
+## Validation (FluidX3D engine, Fine quality, moving road)
 
-Calibrated drag coefficients of four game/Sketchfab car models against the manufacturers' published values:
+Calibrated drag coefficients of six game/Sketchfab car models against the manufacturers' published values
+(100 km/h for the first four, 140 km/h for the Range Rovers; the Cd is the same at both speeds):
 
-| Model | Calibrated Cd | Published | Error |
-|---|---|---|---|
-| Porsche Taycan | 0.241 | 0.22 | +10 % |
-| Lexus ES 300h (flat underbody) | 0.226 | 0.26 | −13 % |
-| Zeekr 7X 2025 (flat underbody) | 0.265 | 0.247 | +7 % |
-| VW ID.4 2021 (flat underbody) | 0.265 | 0.28 | −5 % |
+| Model | Powertrain setting | BIRD Cd | Published | Error |
+|---|---|---|---|---|
+| Porsche Taycan | Electric | 0.241 | 0.22 | +10 % |
+| Zeekr 7X 2025 | Electric | 0.265 | 0.247 | +7 % |
+| VW ID.4 2021 | Electric | 0.265 | 0.28 | −5 % |
+| Lexus ES 300h | Combustion (+0.06) | 0.286 | 0.26 | +10 % |
+| Range Rover Velar First Edition 2018 | Combustion (+0.06) | 0.324 | 0.32 (best) – 0.36 (V6) | −5 % |
+| Range Rover L405 | Combustion (+0.06) | 0.334 | 0.34 – 0.35 | −3 % |
 
-The calibration factor that would match each car exactly averages 0.541 ± 0.060 across the four, within 1 % of the
-DrivAerML factor the add-on uses (0.537): no overall bias. The remaining ±11 % scatter comes mostly from what the
-models leave out (underbody detail, grille openings). Comparing variants of the same model is the most reliable use.
+The car calibration (DrivAerML, factor 0.537) matches the electric cars with no overall bias (mean offset −0.008,
+scatter ±0.020). Game models have a closed front and a smooth floor: right for an electric car, but a combustion
+car also has radiator airflow and an exhaust, suspension and tank under the floor. Without that, the three
+combustion cars all read low, by 0.060 ± 0.023 on average, so the *Powertrain* setting *Combustion engine* adds
+0.06. With it, all six cars land within ±0.03 (±10 %). Comparing variants of the same model is still the most
+reliable use.
 
 ## Screenshots
 

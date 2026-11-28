@@ -333,7 +333,7 @@ def write_stl(path, tris):
         f.write(rec.tobytes())
 
 
-def prepare_geometry(G, plan, probes=None, normals=None, close_m=0.01):
+def prepare_geometry(G, plan, probes=None, normals=None, close_m=0.01, fill_gain=1.10):
     """Voxelize the model robustly in tunnel axes and choose one air cell per surface probe.
 
     G       : (n, 3, 3) triangles in tunnel grid coordinates
@@ -352,6 +352,14 @@ def prepare_geometry(G, plan, probes=None, normals=None, close_m=0.01):
         info['volume_open_m3'] = v_open * plan.dx ** 3
         if v_sealed > 1.15 * max(v_open, 1.0):
             lo, mask, info = lo2, mask2, dict(info2, sealed=True, volume_open_m3=v_open * plan.dx ** 3)
+    # Openings too big to seal (open wheel arches into an empty engine bay, an unclosed shell): fill the air pockets
+    # that have the body on all six sides. Used only when that adds clearly more (> 10 %): closed models gain 0-3 %
+    # (wheel-arch pockets) and keep exactly the geometry the calibration was made with.
+    filled = voxel.enclosed_fill(mask)
+    if filled.sum() > fill_gain * max(float(mask.sum()), 1.0):
+        info = dict(info, filled=True, volume_before_fill_m3=float(mask.sum()) * plan.dx ** 3)
+        mask = filled
+        info['solid_cells'] = int(mask.sum())
     if plan.ground != 'NONE' and lo[1] == 0:
         mask[:, 0, :] = False  # the road layer is set by FluidX3D itself
     hi = lo + np.array(mask.shape)

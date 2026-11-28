@@ -44,8 +44,9 @@ if bpy is not None:
     RESULT_HELP_FX = (
         ("Calibrated Cd",
          "The number to compare with published drag coefficients (e.g. Taycan 0.22). It is the raw Cd scaled "
-         "by a reference wind-tunnel test at the same grid. Lower = less air resistance. Checked on four "
-         "real cars: within about ±13%, depending on how much detail the model leaves out."),
+         "by a reference wind-tunnel test at the same grid. Lower = less air resistance. Checked on six real "
+         "cars: electric cars within about ±0.02. Game models have a closed front and a smooth floor, so for a "
+         "combustion car set Powertrain to 'Combustion engine' (+0.06): then within about ±0.03."),
         ("Calibrated drag · kW",
          "Air-resistance force on the model at the set air speed (in newtons), and the power needed only to "
          "push through the air at that speed. Both grow fast with speed (force with speed², power with speed³)."),
@@ -231,6 +232,14 @@ if bpy is not None:
             ('CAR', "Car (DrivAer)", "Scale drag by the DrivAerML car test: for cars and similar road vehicles"),
             ('BLUFF', "Bluff Body (Ahmed)", "Scale drag by the Ahmed body test: for simple blunt shapes"),
             ('NONE', "None", "Show only the raw FluidX3D drag")], default='CAR')
+        powertrain: EnumProperty(name="Powertrain", items=[
+            ('ELECTRIC', "Electric / closed front",
+             "No extra drag: a closed front and a flat floor, as game models have, match an electric car"),
+            ('COMBUSTION', "Combustion engine",
+             "Adds %.2f to the calibrated Cd for the radiator airflow and the rougher real underbody (exhaust, "
+             "suspension, tank) that game models leave out. Measured on three combustion cars (Lexus ES 300h, "
+             "Range Rover Velar, Range Rover L405): %.2f ± 0.02" % (0.06, 0.06))],
+            default='ELECTRIC', update=lambda self, ctx: _redraw_views())
         resolution: EnumProperty(name="Resolution", items=RES_ITEMS, default='LOW')
         forward_axis: EnumProperty(name="Nose Direction", items=AXIS_ITEMS, default='NEG_Y',
                                    description="Which way the front of the model faces; the air blows at it")
@@ -537,6 +546,9 @@ if bpy is not None:
             if gi.get('sealed'):
                 note += (" The mesh has gaps (air leaked inside: %.2f m³); they were sealed automatically."
                          % gi.get('volume_open_m3', 0.0))
+            if gi.get('filled'):
+                note += (" The body had large openings (e.g. open wheel arches into an empty inside): the enclosed "
+                         "space was filled (%.2f → %.2f m³)." % (gi.get('volume_before_fill_m3', 0.0), gi['volume_m3']))
             if gi.get('probes'):
                 note += " Surface probes: %d%% placed." % round(100.0 * gi['probes_found'] / gi['probes'])
             info['note'] = (job.get('note', '') + ' ' + note).strip()
@@ -797,6 +809,21 @@ if bpy is not None:
                 if area.type == 'VIEW_3D':
                     area.tag_redraw()
 
+    COMBUSTION_DCD = 0.06  # mean of published - calibrated on the Lexus ES 300h, Velar and L405 (sd 0.02)
+
+    def _extra_cd(st):
+        """Cd that the closed, smooth model leaves out (combustion cars: radiator airflow, rough underbody)."""
+        if st.engine == 'FLUIDX3D' and st.calibration == 'CAR' and st.powertrain == 'COMBUSTION':
+            return COMBUSTION_DCD
+        return 0.0
+
+    def _calibrated_cd(st):
+        return st.cd * st.cal + _extra_cd(st)
+
+    def _calibrated_scale(st):
+        """Factor from raw to calibrated drag force and power."""
+        return _calibrated_cd(st) / st.cd if st.cd else (st.cal or 1.0)
+
     def _publish_numbers(st, res, meta):
         if not res:
             return
@@ -823,8 +850,9 @@ if bpy is not None:
         hist.append(dict(case=meta.get('case', '?'), engine=st.engine,
                          quality={'FLUIDX3D': st.quality, 'OPENFOAM': st.of_quality}.get(st.engine, st.resolution), cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
                          cd=round(st.cd, 4), se=round(st.se_cd, 4), cal=round(st.cal, 4), cl=round(st.cl, 4),
-                         area=round(st.area, 3), drag=round(st.drag_n * (st.cal or 1.0), 1),
-                         power=round(st.power_kw * (st.cal or 1.0), 2), status=fin,
+                         dcd=round(_extra_cd(st), 3),
+                         area=round(st.area, 3), drag=round(st.drag_n * (_calibrated_scale(st) if st.cal else 1.0), 1),
+                         power=round(st.power_kw * (_calibrated_scale(st) if st.cal else 1.0), 2), status=fin,
                          time=time.strftime('%Y-%m-%d %H:%M')))
         st.history = json.dumps(hist[-50:])
 
@@ -2140,6 +2168,9 @@ if bpy is not None:
                 sub.active = st.ground != 'NONE'
                 sub.prop(st, "gap")
                 col.prop(st, "calibration")
+                sub = col.column(align=True)
+                sub.active = st.calibration == 'CAR'
+                sub.prop(st, "powertrain", text="")
             elif of:
                 col.prop(st, "of_quality")
                 col.prop(st, "ground")
@@ -2226,8 +2257,13 @@ if bpy is not None:
             if st.engine == 'FLUIDX3D' and st.cal > 0:
                 r = col.split(factor=0.5)
                 r.label(text="Calibrated Cd")
-                r.label(text="≈ %s" % _sig2(st.cd * st.cal), icon='CHECKMARK')
-                row("Calibrated drag", "%s · %s kW" % (_fmt_n(st.drag_n * st.cal), _sig2(st.power_kw * st.cal)))
+                r.label(text="≈ %s" % _sig2(_calibrated_cd(st)), icon='CHECKMARK')
+                if _extra_cd(st):
+                    sub = col.row()
+                    sub.scale_y = 0.7
+                    sub.label(text="incl. +%.2f combustion engine" % _extra_cd(st))
+                f = _calibrated_scale(st)
+                row("Calibrated drag", "%s · %s kW" % (_fmt_n(st.drag_n * f), _sig2(st.power_kw * f)))
                 col.separator()
             row("Drag coeff. Cd" + (" (raw)" if st.engine == 'FLUIDX3D' and st.cal > 0 else ""),
                 "%s ± %s" % (_sig2(st.cd), '%.1g' % st.se_cd))
@@ -2329,7 +2365,7 @@ if bpy is not None:
                 if h.get('engine') == 'OPENFOAM':
                     r.label(text="%.3f" % cd)
                 else:
-                    r.label(text=("%.3f (%.2f)" % (cd * cal, cd)) if cal else ("- (%.2f)" % cd))
+                    r.label(text=("%.3f (%.2f)" % (cd * cal + h.get('dcd', 0.0), cd)) if cal else ("- (%.2f)" % cd))
             if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
                 L.label(text="OF = OpenFOAM: Cd needs no calibration")
             L.operator("slipstream.clear_history", icon='TRASH')

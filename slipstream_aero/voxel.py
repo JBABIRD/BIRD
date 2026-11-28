@@ -345,6 +345,29 @@ def _robust_solid_single(T, dims, sample=0.35, margin=2, box=None, close=0):
     return lo, solid, info
 
 
+def enclosed_fill(mask):
+    """Fill air pockets that have solid on all six axis sides (up, down, front, back, left, right).
+
+    The flood fill in robust_solid calls every cell the outside air can reach "air". On imported game models the
+    body often has large openings into an empty inside (open wheel arches into a missing engine bay, a grille with
+    nothing behind it, an unclosed shell): the outside air then floods half the car, and no morphological closing
+    can seal an opening that big. Air around a car always has at least one open side (below the floor, behind the
+    tail, beside the doors), so a cell with the body on every side is inside it.
+    Returns mask | enclosed (same shape, bool)."""
+    mask = np.asarray(mask, dtype=bool)
+    enc = np.ones_like(mask)
+    for ax in range(mask.ndim):
+        sl = [slice(None)] * mask.ndim
+        before = np.roll(np.logical_or.accumulate(mask, axis=ax), 1, axis=ax)
+        sl[ax] = 0
+        before[tuple(sl)] = False
+        after = np.roll(np.flip(np.logical_or.accumulate(np.flip(mask, ax), axis=ax), ax), -1, axis=ax)
+        sl[ax] = -1
+        after[tuple(sl)] = False
+        enc &= before & after
+    return mask | enc
+
+
 def place_triangles(tris, rot, W, H, D, size=0.35, height=0.0, x_center=0.34):
     """Rotate world-space triangles into the tunnel frame and scale/translate them onto the grid.
 

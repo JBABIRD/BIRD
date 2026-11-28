@@ -1,4 +1,4 @@
-# Slipstream Aero - wheel detection from a car's triangles (no part names needed).
+# BIRDaero - wheel detection from a car's triangles (no part names needed).
 # Used by the OpenFOAM engine to give each tyre its own patch, so it can roll on the moving road.
 import numpy as np
 

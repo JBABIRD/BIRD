@@ -16,7 +16,7 @@ if tool == 'simpleFoam':
             it = n; break
     f.close()
     # surface pressure on the body: centroids of the STL facets
-    V = float([l.split('=')[1] for l in open('slipstream.txt') if l.startswith('speed')][0])
+    V = float([l.split('=')[1] for l in open('birdaero.txt') if l.startswith('speed')][0])
     pts = []
     for stl in glob.glob('constant/triSurface/*.stl'):
         b = open(stl, 'rb').read(); n = np.frombuffer(b[80:84], '<u4')[0]

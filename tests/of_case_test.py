@@ -1,12 +1,12 @@
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))  # tests/
-ROOT = os.path.dirname(HERE)  # repository root (contains slipstream_aero/)
-OUT = os.environ.get('SLIPSTREAM_TEST_OUT', os.path.join('/tmp', 'slipstream_tests'))
+ROOT = os.path.dirname(HERE)  # repository root (contains birdaero/)
+OUT = os.environ.get('BIRDAERO_TEST_OUT', os.path.join('/tmp', 'birdaero_tests'))
 # triangles of test cars in tunnel axes (metres), exported from Blender: not in the repository
-CARS = os.environ.get('SLIPSTREAM_TEST_CARS', os.path.join(HERE, 'data', 'wheel_test_cars.npz'))
+CARS = os.environ.get('BIRDAERO_TEST_CARS', os.path.join(HERE, 'data', 'wheel_test_cars.npz'))
 import sys, time, os, numpy as np
 sys.path.insert(0, ROOT)
-from slipstream_aero import of_backend as ob
+from birdaero import of_backend as ob
 D = np.load(CARS)
 fx_area = {'Porsche': 2.407, 'Lexus': 2.339, 'Zeekr': 2.848, 'Volkswagen': 2.804}
 for k in D.files:

@@ -1,4 +1,4 @@
-# BIRD – a virtual wind tunnel for Blender
+# BIRDaero Blender add-on – a virtual wind tunnel for Blender
 
 A virtual wind tunnel inside Blender: select a car (or any model), press **Run**, and get drag and lift
 coefficients, streamlines, a pressure-coloured surface and a velocity slice plane, all as Blender objects.
@@ -22,7 +22,7 @@ installed by the user in WSL2 (steps in the add-on README).
 **Real cars** (game/Sketchfab models, moving road, Car calibration; 100 km/h for the first four, 140 km/h for the
 rest – Cd was the same at both speeds), against the manufacturers' published values:
 
-| Model | Electric car | BIRD Cd | Published | Error |
+| Model | Electric car | BIRDaero Cd | Published | Error |
 |---|---|---|---|---|
 | Porsche Taycan | ✓ | 0.229 | 0.22 | +4 % |
 | Zeekr 7X 2025 | ✓ | 0.252 | 0.247 | +2 % |
@@ -43,21 +43,21 @@ play no part), November 2026:
   drag range (Cd 0.237–0.340). Calibration factor 0.507 ± 0.039; the factor rises with drag (0.449 for the lowest,
   0.548 for the highest). The original calibration used only run 1, one of the draggiest variants (0.537), so v0.6.3
   lowers the Car calibration by 5 %.
-* **SHIFT-SUV** (Luminary, AeroSUV estate at quarter scale, DES, 50 m/s): three variants. On BIRD's moving road the
-  factor is 0.596 ± 0.017; on a fixed floor like DrivAerML 0.535. The moving road lowers BIRD's raw drag by ~8 %;
+* **SHIFT-SUV** (Luminary, AeroSUV estate at quarter scale, DES, 50 m/s): three variants. On BIRDaero's moving road the
+  factor is 0.596 ± 0.017; on a fixed floor like DrivAerML 0.535. The moving road lowers BIRDaero's raw drag by ~8 %;
   with the same floor, the SUV and the sedans agree within the scatter, so no separate body-style setting is needed.
 * **DrivAerNet++** (8,121 designs): fastbacks with a detailed underbody average Cd 0.273, with a smooth underbody
   0.242–0.246. A rough underbody is worth about +0.03, so the combustion correction splits into about 0.03 for the
   underbody and 0.05 for the radiator airflow.
 
-**Comparing variants:** BIRD ranks clearly different shapes correctly, but the calibrated difference between two
+**Comparing variants:** BIRDaero ranks clearly different shapes correctly, but the calibrated difference between two
 variants is only about half the real one (the raw-Cd difference is the better estimate), and differences under ~5 %
 (the SHIFT-SUV variants) are below what it can resolve.
 
 ## Screenshots
 
-**The add-on in Blender.** The *BIRD* tab in the sidebar holds the wind tunnel settings and the results
-(calibrated Cd, drag force and power, lift, Reynolds number). The model shows the *Slipstream Pressure* material, and
+**The add-on in Blender.** The *BIRDaero* tab in the sidebar holds the wind tunnel settings and the results
+(calibrated Cd, drag force and power, lift, Reynolds number). The model shows the *BIRDaero Pressure* material, and
 the color bar in the bottom right of the 3D view gives the Cp value of each colour and the pressure in pascals.
 
 ![Blender with the Slipstream sidebar, the pressure colours on a VW ID.4 and the color bar](docs/images/ui_pressure_colorbar.jpg)
@@ -71,8 +71,8 @@ pressure: the air piles up at the front (red) and speeds up over the edges of th
 
 | Path | Contents |
 |---|---|
-| `slipstream_aero/` | The Blender extension (Blender 4.2+ / 5.x). Zip this folder to install it. Its own [README](slipstream_aero/README.md) covers installation, use, the engines and accuracy. |
-| `slipstream_aero/fluidx3d/` | `slipstream_setup.cpp`, the altered FluidX3D setup file the add-on compiles into its private FluidX3D checkout, with FluidX3D's licence. |
+| `birdaero/` | The Blender extension (Blender 4.2+ / 5.x). Zip this folder to install it. Its own [README](birdaero/README.md) covers installation, use, the engines and accuracy. |
+| `birdaero/fluidx3d/` | `birdaero_setup.cpp`, the altered FluidX3D setup file the add-on compiles into its private FluidX3D checkout, with FluidX3D's licence. |
 | `docs/images/` | The pictures in this README. |
 | `tests/` | Offline tests: CPU solver, FluidX3D case round trip against a mock FluidX3D, OpenFOAM case generation and the full OpenFOAM run pipeline against a fake OpenFOAM. See [tests/README](tests/README.md). |
 
@@ -80,15 +80,15 @@ Branch `archive/v0.4.0-fluidx3d-spinning-wheels` keeps a shelved experiment (rot
 
 ## Install
 
-1. Zip the `slipstream_aero` folder (the zip must contain the folder).
+1. Zip the `birdaero` folder (the zip must contain the folder).
 2. Blender → Edit → Preferences → Get Extensions → ⌄ → **Install from Disk…** → choose the zip.
-3. The panel is in the 3D viewport sidebar (N) → **BIRD**.
+3. The panel is in the 3D viewport sidebar (N) → **BIRDaero**.
 
 ## Licences
 
-* The add-on (Python code, MIT): see [slipstream_aero/LICENSE](slipstream_aero/LICENSE). Based on Slipstream by
+* The add-on (Python code, MIT): see [birdaero/LICENSE](birdaero/LICENSE). Based on Slipstream by
   Claas Kuhnen (MIT).
-* `slipstream_aero/fluidx3d/slipstream_setup.cpp` is an **altered FluidX3D source file** and falls under the
-  [FluidX3D licence](slipstream_aero/fluidx3d/LICENSE-FluidX3D.md) (© Dr. Moritz Lehmann): non-commercial use only,
+* `birdaero/fluidx3d/birdaero_setup.cpp` is an **altered FluidX3D source file** and falls under the
+  [FluidX3D licence](birdaero/fluidx3d/LICENSE-FluidX3D.md) (© Dr. Moritz Lehmann): non-commercial use only,
   no military use. It is not part of, and not endorsed by, the original FluidX3D.
 * OpenFOAM (GPL v3) is not included or modified; the add-on only writes its input files and reads its output.

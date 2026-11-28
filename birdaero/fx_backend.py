@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# FluidX3D backend for Slipstream Aero: download, patch, build and run FluidX3D, then read its results.
+# FluidX3D backend for BIRDaero: download, patch, build and run FluidX3D, then read its results.
 #
 # FluidX3D (https://github.com/ProjectPhysX/FluidX3D, (c) Dr. Moritz Lehmann) is NOT bundled with this add-on.
 # It is cloned into a private folder on the user's machine, used under its own license (non-commercial use only),
@@ -25,7 +25,7 @@ import numpy as np
 
 FX_REPO = "https://github.com/ProjectPhysX/FluidX3D"
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETUP_TEMPLATE = os.path.join(HERE, "fluidx3d", "slipstream_setup.cpp")
+SETUP_TEMPLATE = os.path.join(HERE, "fluidx3d", "birdaero_setup.cpp")
 SETUP_VERSION = "5"
 
 NU_AIR = 1.48e-5
@@ -87,9 +87,22 @@ TUNNEL = {
 }
 
 
-def default_install_dir():
+def data_root():
+    """The add-on's data folder, %LOCALAPPDATA%\\BIRDaero (FluidX3D build, OpenFOAM cases, saved results).
+    The folder of earlier versions, SlipstreamAero, is moved there once; if that is not possible (files in use), the
+    old folder keeps being used."""
     base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.local', 'share')
-    return os.path.join(base, 'SlipstreamAero', 'FluidX3D')
+    new, old = os.path.join(base, 'BIRDaero'), os.path.join(base, 'SlipstreamAero')
+    if not os.path.isdir(new) and os.path.isdir(old):
+        try:
+            os.rename(old, new)
+        except OSError:
+            return old
+    return new
+
+
+def default_install_dir():
+    return os.path.join(data_root(), 'FluidX3D')
 
 
 def bytes_per_cell(precision='FP16S'):
@@ -133,7 +146,7 @@ DEFINES_OFF = ['D2Q9', 'D3Q15', 'D3Q27', 'TRT', 'BENCHMARK', 'VOLUME_FORCE', 'SU
 
 
 def patch_defines(text, precision='FP16S'):
-    """Switch #define lines in FluidX3D's defines.hpp on/off for the Slipstream setup."""
+    """Switch #define lines in FluidX3D's defines.hpp on/off for the BIRDaero setup."""
     on = set(DEFINES_ON)
     off = set(DEFINES_OFF)
     for p in ('FP16S', 'FP16C'):
@@ -150,7 +163,7 @@ def patch_defines(text, precision='FP16S'):
 
 
 def install_setup(fx_dir, precision='FP16S'):
-    """Put the Slipstream setup into the checkout and patch defines. Returns a stamp identifying the build."""
+    """Put the BIRDaero setup into the checkout and patch defines. Returns a stamp identifying the build."""
     src = os.path.join(fx_dir, 'src')
     setup_cpp = os.path.join(src, 'setup.cpp')
     defines = os.path.join(src, 'defines.hpp')
@@ -161,7 +174,7 @@ def install_setup(fx_dir, precision='FP16S'):
         setup_text = f.read()
     with open(defines + '.orig', 'r', encoding='utf-8') as f:
         defines_text = patch_defines(f.read(), precision)
-    defines_text = ("// ALTERED by the Slipstream Aero Blender add-on: extensions switched for the wind tunnel setup.\n"
+    defines_text = ("// ALTERED by the BIRDaero Blender add-on: extensions switched for the wind tunnel setup.\n"
                     "// The original file is kept as defines.hpp.orig.\n") + defines_text
     for path, text in ((setup_cpp, setup_text), (defines, defines_text)):
         old = open(path, 'r', encoding='utf-8').read() if os.path.exists(path) else None
@@ -204,9 +217,9 @@ def find_msbuild():
 
 
 def build(fx_dir, precision='FP16S', log=print, force=False):
-    """Compile FluidX3D with the Slipstream setup (skipped if nothing changed). Returns the executable path."""
+    """Compile FluidX3D with the BIRDaero setup (skipped if nothing changed). Returns the executable path."""
     stamp = install_setup(fx_dir, precision)
-    stamp_file = os.path.join(fx_dir, 'bin', 'slipstream_build.txt')
+    stamp_file = os.path.join(fx_dir, 'bin', 'birdaero_build.txt')
     exe = exe_path(fx_dir)
     if not force and os.path.exists(exe) and os.path.exists(stamp_file) and open(stamp_file).read().strip() == stamp:
         log("FluidX3D is up to date.")
@@ -333,7 +346,7 @@ def write_stl(path, tris):
     rec['n'] = nrm / np.where(ln > 0, ln, 1)
     rec['v'] = tris
     with open(path, 'wb') as f:
-        f.write(b'Slipstream Aero export for FluidX3D'.ljust(80, b' '))
+        f.write(b'BIRDaero export for FluidX3D'.ljust(80, b' '))
         f.write(struct.pack('<I', n))
         f.write(rec.tobytes())
 
@@ -422,13 +435,13 @@ def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
                 f.write(geometry['probe_cells'].astype('<u8').tobytes())
     ground = {'NONE': 0, 'MOVING': 1, 'FIXED': 2}[plan.ground]
     d = case_dir.replace('\\', '/').rstrip('/') + '/'
-    lines = ["# written by Slipstream Aero",
+    lines = ["# written by BIRDaero",
              "dir=" + d, "nx=%d" % plan.D, "ny=%d" % plan.W, "nz=%d" % plan.H,
              "lbm_u=%.9g" % plan.lbm_u, "lbm_nu=%.9g" % plan.lbm_nu,
              "steps=%d" % plan.steps, "avg_start=%d" % plan.avg_start, "avg_every=%d" % plan.avg_every,
              "report_every=%d" % plan.report_every, "ground=%d" % ground, "ds=%d" % plan.ds]
     os.makedirs(os.path.join(fx_dir, 'bin'), exist_ok=True)
-    with open(os.path.join(fx_dir, 'bin', 'slipstream_case.txt'), 'w', newline='\n') as f:
+    with open(os.path.join(fx_dir, 'bin', 'birdaero_case.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 
 
@@ -436,7 +449,7 @@ def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
 class Runner:
     """Runs FluidX3D in the background and parses its progress lines."""
 
-    LINE = re.compile(r'SLIPSTREAM t=(\d+) T=(\d+)')  # FluidX3D wraps long console lines, so match only the start
+    LINE = re.compile(r'BIRDAERO t=(\d+) T=(\d+)')  # FluidX3D wraps long console lines, so match only the start
 
     def __init__(self, exe, case_dir, log=None):
         self.exe, self.case_dir = exe, case_dir
@@ -484,21 +497,21 @@ class Runner:
     def _line(self, s):
         if not s:
             return
-        if 'SLIPSTREAM' in s or 'Error' in s or 'error' in s or 'Info' in s or 'Warning' in s:
+        if 'BIRDAERO' in s or 'Error' in s or 'error' in s or 'Info' in s or 'Warning' in s:
             self.lines.append(s)
             self.lines = self.lines[-200:]
             self.log(s)
         m = self.LINE.search(s)
         if m:
             self.t, self.T = int(m.group(1)), int(m.group(2))
-        elif 'SLIPSTREAM done' in s:
+        elif 'BIRDAERO done' in s:
             self.done = True
             self.stopped = '(stopped)' in s
-        elif 'SLIPSTREAM error' in s:
-            self.error = s.split('SLIPSTREAM error:')[-1].strip()
+        elif 'BIRDAERO error' in s:
+            self.error = s.split('BIRDAERO error:')[-1].strip()
         elif s.startswith('Error') or 'Error:' in s:
             self.error = s
-        elif 'SLIPSTREAM start' in s:
+        elif 'BIRDAERO start' in s:
             m2 = re.search(r'frontal=(\d+)', s)
             if m2:
                 self.frontal = int(m2.group(1))

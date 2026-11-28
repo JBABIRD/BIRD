@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# BIRD for Blender - virtual wind tunnel (formerly "Slipstream Aero").
+# BIRDaero for Blender - virtual wind tunnel (formerly "BIRDaero").
 #   * Main engine: FluidX3D (GPU lattice Boltzmann, https://github.com/ProjectPhysX/FluidX3D, (c) Dr. Moritz Lehmann).
 #     FluidX3D is not bundled: the add-on downloads and builds it on the user's machine, under its own license
 #     (non-commercial use only).
@@ -9,11 +9,11 @@
 #     (https://github.com/cekuhnen/Slipstream, (c) 2026 Claas Kuhnen, MIT License).
 
 bl_info = {
-    "name": "BIRD",
-    "author": "Slipstream port by Claas Kuhnen's design; GPU engine FluidX3D by Moritz Lehmann",
+    "name": "BIRDaero",
+    "author": "JBABIRD; CPU engine ported from Claas Kuhnen's Slipstream; GPU engine FluidX3D by Moritz Lehmann",
     "version": (0, 2, 0),
     "blender": (4, 2, 0),
-    "location": "3D Viewport > Sidebar (N) > BIRD",
+    "location": "3D Viewport > Sidebar (N) > BIRDaero",
     "description": "Virtual wind tunnel (FluidX3D on the GPU, or a quick CPU preview): streamlines, surface pressure, "
                    "flow slices and drag/lift",
     "category": "Physics",
@@ -33,12 +33,13 @@ if bpy is not None:
     from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty)
 
     import json
+    import re
     import os
     import subprocess
     from . import lbm, voxel, fields, fx_backend, of_backend
 
-    COLL_NAME = "Slipstream"
-    OUTPUT_NAMES = ("Slipstream Tunnel", "Slipstream Streamlines", "Slipstream Slice", "Slipstream Wheels")
+    COLL_NAME = "BIRDaero"
+    OUTPUT_NAMES = ("BIRDaero Tunnel", "BIRDaero Streamlines", "BIRDaero Slice", "BIRDaero Wheels")
 
     # short explanations shown under "What do these numbers mean?" in the Results panel
     RESULT_HELP_FX = (
@@ -47,7 +48,7 @@ if bpy is not None:
          "by a reference wind-tunnel test at the same grid. Lower = less air resistance. Checked on six real "
          "cars: about ±6% on average, up to ±13%. Imported models have a closed front and a smooth floor, so for a "
          "combustion car (Electric car unticked) 0.08 is added for the radiator airflow and the rough real "
-         "underbody. Differences between close variants (under ~5%) are below what BIRD can resolve."),
+         "underbody. Differences between close variants (under ~5%) are below what BIRDaero can resolve."),
         ("Calibrated drag · kW",
          "Air-resistance force on the model at the set air speed (in newtons), and the power needed only to "
          "push through the air at that speed. Both grow fast with speed (force with speed², power with speed³)."),
@@ -162,7 +163,7 @@ if bpy is not None:
         except Exception:
             return 0
 
-    class SlipstreamPreferences(bpy.types.AddonPreferences):
+    class BirdaeroPreferences(bpy.types.AddonPreferences):
         bl_idname = __package__
 
         fx_dir: StringProperty(name="FluidX3D Folder", subtype='DIR_PATH', default=fx_backend.default_install_dir(),
@@ -203,7 +204,7 @@ if bpy is not None:
         total = _detect_vram_mb()
         return int(total * 0.7) if total else 2000
 
-    class SlipstreamSettings(bpy.types.PropertyGroup):
+    class BirdaeroSettings(bpy.types.PropertyGroup):
         engine: EnumProperty(name="Engine", items=[
             ('FLUIDX3D', "FluidX3D (GPU)", "Real-Reynolds-number LES on the GPU with FluidX3D: millions of cells, "
                                            "numbers worth comparing"),
@@ -405,9 +406,11 @@ if bpy is not None:
         finally:
             ev.to_mesh_clear()
 
+    OUTPUT_RX = re.compile(r'^(BIRDaero|Slipstream) (Tunnel|Streamlines|Slice|Wheels|Plane)\b')
+
     def _is_output(o):
         """Objects the add-on created itself must never be simulated."""
-        if o.name in OUTPUT_NAMES or o.name.startswith("Slipstream "):
+        if o.name in OUTPUT_NAMES or OUTPUT_RX.match(o.name) or 'bird_plane' in o:
             return True
         return any(c.name == COLL_NAME or c.name.startswith(COLL_NAME + " (") for c in o.users_collection)
 
@@ -799,7 +802,7 @@ if bpy is not None:
 
     def _scene_settings():
         sc = bpy.data.scenes.get(RUN.get('scene', ''))
-        return (sc, sc.slipstream) if sc else (None, None)
+        return (sc, sc.birdaero) if sc else (None, None)
 
     def _tag_redraw():
         wm = bpy.context.window_manager
@@ -1004,15 +1007,15 @@ if bpy is not None:
         out = nt.nodes.new('ShaderNodeOutputMaterial'); out.location = (400, 0)
         em = nt.nodes.new('ShaderNodeEmission'); em.location = (200, 0)
         ca = nt.nodes.new('ShaderNodeVertexColor'); ca.location = (0, 0)
-        ca.layer_name = 'Slipstream'
+        ca.layer_name = 'BIRDaero'
         nt.links.new(ca.outputs['Color'], em.inputs['Color'])
         nt.links.new(em.outputs['Emission'], out.inputs['Surface'])
         mat.use_backface_culling = False
 
-    PRESSURE_MAT = "Slipstream Pressure"
+    PRESSURE_MAT = "BIRDaero Pressure"
 
     def _build_pressure_material(mat):
-        """Cp per vertex (attribute 'slipstream_cp') -> the blue..red ramp of the legend; no reading -> grey.
+        """Cp per vertex (attribute 'birdaero_cp') -> the blue..red ramp of the legend; no reading -> grey.
         A shaded Principled surface with some emission, so the colours stay readable in any lighting."""
         nt = mat.node_tree
         nt.nodes.clear()
@@ -1021,9 +1024,9 @@ if bpy is not None:
         bsdf.inputs['Roughness'].default_value = 0.45
         bsdf.inputs['Emission Strength'].default_value = 0.35
         cp = nt.nodes.new('ShaderNodeAttribute'); cp.location = (-650, 80)
-        cp.attribute_type = 'GEOMETRY'; cp.attribute_name = 'slipstream_cp'; cp.label = "Cp"
+        cp.attribute_type = 'GEOMETRY'; cp.attribute_name = 'birdaero_cp'; cp.label = "Cp"
         ok = nt.nodes.new('ShaderNodeAttribute'); ok.location = (-650, -220)
-        ok.attribute_type = 'GEOMETRY'; ok.attribute_name = 'slipstream_cp_valid'; ok.label = "Cp measured"
+        ok.attribute_type = 'GEOMETRY'; ok.attribute_name = 'birdaero_cp_valid'; ok.label = "Cp measured"
         mr = nt.nodes.new('ShaderNodeMapRange'); mr.location = (-400, 80)
         mr.name = mr.label = "Cp Range"
         mr.clamp = True
@@ -1062,7 +1065,7 @@ if bpy is not None:
 
     # ------------------------------------------------------------------ colour bar (viewport overlay)
     BAR_HANDLE = []
-    SOLID_RANGE = (-1.5, 1.0)  # the fixed range of the 'Slipstream Cp' colour attribute shown in Solid view
+    SOLID_RANGE = (-1.5, 1.0)  # the fixed range of the 'BIRDaero Cp' colour attribute shown in Solid view
 
     def _bar_ticks(lo, hi):
         span = hi - lo
@@ -1098,7 +1101,7 @@ if bpy is not None:
         import blf
         import gpu
         from gpu_extras.batch import batch_for_shader
-        st = getattr(context.scene, 'slipstream', None)
+        st = getattr(context.scene, 'birdaero', None)
         if st is None or not st.show_colorbar:
             return
         rng = _bar_range(context, st)
@@ -1216,27 +1219,27 @@ if bpy is not None:
         _update_cp_range(st)
         n = 0
         for obj in objs:
-            if obj is None or obj.type != 'MESH' or 'slipstream_cp' not in obj.data.attributes:
+            if obj is None or obj.type != 'MESH' or 'birdaero_cp' not in obj.data.attributes:
                 continue
             me = obj.data
-            if 'slipstream_cp_valid' not in me.attributes:  # painted by an older version: grey colour = no reading
+            if 'birdaero_cp_valid' not in me.attributes:  # painted by an older version: grey colour = no reading
                 nv = len(me.vertices)
                 ok = np.ones(nv, dtype=np.float32)
-                ca = me.color_attributes.get('Slipstream Cp')
+                ca = me.color_attributes.get('BIRDaero Cp')
                 if ca is not None and ca.domain == 'POINT' and len(ca.data) == nv:
                     c = np.empty(nv * 4, dtype=np.float32)
                     ca.data.foreach_get('color', c)
                     c = c.reshape(-1, 4)[:, :3]
                     ok[np.all(np.abs(c - 0.35) < 1e-4, axis=1)] = 0.0
-                me.attributes.new('slipstream_cp_valid', 'FLOAT', 'POINT').data.foreach_set('value', ok)
-            if 'slipstream_materials' not in obj:
+                me.attributes.new('birdaero_cp_valid', 'FLOAT', 'POINT').data.foreach_set('value', ok)
+            if 'birdaero_materials' not in obj:
                 saved = [[sl.link, sl.material.name if (sl.link == 'OBJECT' and sl.material) else '']
                          for sl in obj.material_slots]
                 added = 0
                 if not obj.material_slots:
                     obj.data.materials.append(None)
                     added = 1
-                obj['slipstream_materials'] = json.dumps(dict(slots=saved, added=added))
+                obj['birdaero_materials'] = json.dumps(dict(slots=saved, added=added))
             for sl in obj.material_slots:
                 sl.link = 'OBJECT'
                 sl.material = mat
@@ -1246,10 +1249,10 @@ if bpy is not None:
     def _restore_materials(objs=None):
         """Undo _apply_pressure_material (all objects that carry the stored slot setup by default)."""
         if objs is None:
-            objs = [o for o in bpy.data.objects if 'slipstream_materials' in o]
+            objs = [o for o in bpy.data.objects if 'birdaero_materials' in o]
         n = 0
         for obj in objs:
-            raw = obj.get('slipstream_materials') if obj is not None else None
+            raw = obj.get('birdaero_materials') if obj is not None else None
             if not raw:
                 continue
             d = json.loads(raw)
@@ -1264,7 +1267,7 @@ if bpy is not None:
                 sl.material = None
                 sl.link = 'DATA'
                 obj.data.materials.pop(index=len(obj.data.materials) - 1)
-            del obj['slipstream_materials']
+            del obj['birdaero_materials']
             n += 1
         return n
 
@@ -1272,9 +1275,9 @@ if bpy is not None:
         """Objects with measured Cp: the last run's targets, else every mesh in the scene that carries Cp."""
         names = LAST.get('targets', []) if LAST else []
         objs = [bpy.data.objects.get(n) for n in names]
-        objs = [o for o in objs if o is not None and o.type == 'MESH' and 'slipstream_cp' in o.data.attributes]
+        objs = [o for o in objs if o is not None and o.type == 'MESH' and 'birdaero_cp' in o.data.attributes]
         if not objs:
-            objs = [o for o in scene.objects if o.type == 'MESH' and 'slipstream_cp' in o.data.attributes]
+            objs = [o for o in scene.objects if o.type == 'MESH' and 'birdaero_cp' in o.data.attributes]
         return objs
 
     def _set_ramp(ramp, stops):
@@ -1290,7 +1293,7 @@ if bpy is not None:
             e.color = (*cols[k], 1.0)
 
     def _tube_group():
-        name = "Slipstream Tubes"
+        name = "BIRDaero Tubes"
         ng = bpy.data.node_groups.get(name)
         if ng is not None:
             return ng
@@ -1309,7 +1312,7 @@ if bpy is not None:
         c2m = N.new('GeometryNodeCurveToMesh'); c2m.location = (100, 0)
         # mesh -> curve drops materials, so put the streamline material back on the tubes
         sm = N.new('GeometryNodeSetMaterial'); sm.location = (250, 0)
-        sm.inputs['Material'].default_value = _material("Slipstream Streamlines", _build_line_material)
+        sm.inputs['Material'].default_value = _material("BIRDaero Streamlines", _build_line_material)
         L = ng.links
         L.new(gi.outputs[0], m2c.inputs['Mesh'])
         # the profile circle carries the radius itself (Curve to Mesh's use of curve radius differs between versions)
@@ -1322,11 +1325,11 @@ if bpy is not None:
 
     def _build_tunnel_box(scene, meta):
         W, H, D = meta['dims']
-        me = bpy.data.meshes.new("Slipstream Tunnel")
+        me = bpy.data.meshes.new("BIRDaero Tunnel")
         v = [(x, y, z) for z in (0, D) for y in (0, H) for x in (0, W)]
         e = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
         me.from_pydata(v, e, [])
-        obj = _replace_object(scene, _oname(scene, "Slipstream Tunnel"), me)
+        obj = _replace_object(scene, _oname(scene, "BIRDaero Tunnel"), me)
         obj.matrix_world = _grid_to_world(meta)
         obj.hide_render = True
         obj.hide_select = True
@@ -1334,7 +1337,7 @@ if bpy is not None:
 
     def _build_wheel_markers(scene, circles, seg=32):
         """Wire cylinders on the detected wheels (circles in tunnel metres), placed in world space."""
-        name = _oname(scene, "Slipstream Wheels")
+        name = _oname(scene, "BIRDaero Wheels")
         if not circles:
             _remove_object(name)
             return None
@@ -1354,7 +1357,7 @@ if bpy is not None:
             verts += [(cx, cy, w['z0']), (cx, cy, w['z1'])]
             edges.append((b, b + 1))
         Wv = (np.array(verts) / mpu) @ R  # tunnel metres -> world
-        me = bpy.data.meshes.new("Slipstream Wheels")
+        me = bpy.data.meshes.new("BIRDaero Wheels")
         me.from_pydata([tuple(v) for v in Wv], edges, [])
         obj = _replace_object(scene, name, me)
         obj.hide_render = True
@@ -1375,7 +1378,7 @@ if bpy is not None:
             idx = np.arange(base, base + n - 1)
             edges.append(np.stack([idx, idx + 1], axis=1))
             base += n
-        me = bpy.data.meshes.new("Slipstream Streamlines")
+        me = bpy.data.meshes.new("BIRDaero Streamlines")
         if verts:
             V = np.concatenate(verts)
             E = np.concatenate(edges)
@@ -1386,9 +1389,9 @@ if bpy is not None:
             me.update()
             a = me.attributes.new('speed', 'FLOAT', 'POINT')
             a.data.foreach_set('value', np.concatenate(spd).astype(np.float32))
-        obj = _replace_object(scene, _oname(scene, "Slipstream Streamlines"), me)
+        obj = _replace_object(scene, _oname(scene, "BIRDaero Streamlines"), me)
         obj.matrix_world = _grid_to_world(meta)
-        me.materials.append(_material("Slipstream Streamlines", _build_line_material))
+        me.materials.append(_material("BIRDaero Streamlines", _build_line_material))
         if st.line_radius > 0:
             mod = obj.modifiers.new("Tubes", 'NODES')
             mod.node_group = _tube_group()
@@ -1426,7 +1429,7 @@ if bpy is not None:
         idx = np.arange(rows * W).reshape(rows, W)
         a, b, c, d = idx[:-1, :-1], idx[:-1, 1:], idx[1:, 1:], idx[1:, :-1]
         Fc = np.stack([a.ravel(), b.ravel(), c.ravel(), d.ravel()], axis=1)  # the full plane
-        me = bpy.data.meshes.new("Slipstream Slice")
+        me = bpy.data.meshes.new("BIRDaero Slice")
         me.vertices.add(len(V))
         me.vertices.foreach_set('co', V.astype(np.float32).ravel())
         me.loops.add(Fc.size)
@@ -1435,19 +1438,19 @@ if bpy is not None:
         me.polygons.foreach_set('loop_start', (np.arange(len(Fc)) * 4).astype(np.int32))
         me.update()
         lin = fields.srgb_to_linear(col)
-        ca = me.color_attributes.new('Slipstream', 'FLOAT_COLOR', 'POINT')
+        ca = me.color_attributes.new('BIRDaero', 'FLOAT_COLOR', 'POINT')
         ca.data.foreach_set('color', np.concatenate([lin, np.ones((len(lin), 1))], axis=1).astype(np.float32).ravel())
-        va = me.attributes.new('slipstream_value', 'FLOAT', 'POINT')
+        va = me.attributes.new('birdaero_value', 'FLOAT', 'POINT')
         va.data.foreach_set('value', np.nan_to_num(vals.ravel()).astype(np.float32))
         me.color_attributes.active_color = ca
-        obj = _replace_object(scene, _oname(scene, "Slipstream Slice"), me)
+        obj = _replace_object(scene, _oname(scene, "BIRDaero Slice"), me)
         obj.matrix_world = _grid_to_world(meta)
-        me.materials.append(_material("Slipstream Slice", _build_attr_material))
+        me.materials.append(_material("BIRDaero Slice", _build_attr_material))
         return obj
 
     # ------------------------------------------------------------------ extra planes picked on the model
     PLANE_AXES = {'FRONT': 0, 'TOP': 1, 'SIDE': 2}  # grid axis normal to the plane (grid: x along the flow, y up)
-    PLANE_PREFIX = "Slipstream Plane"
+    PLANE_PREFIX = "BIRDaero Plane"
 
     def _value_colours(vals, mode):
         if mode == 'SPEED':
@@ -1532,16 +1535,16 @@ if bpy is not None:
         me.polygons.foreach_set('loop_start', (np.arange(len(Fc)) * 4).astype(np.int32))
         me.update()
         lin = fields.srgb_to_linear(col)
-        ca = me.color_attributes.new('Slipstream', 'FLOAT_COLOR', 'POINT')
+        ca = me.color_attributes.new('BIRDaero', 'FLOAT_COLOR', 'POINT')
         ca.data.foreach_set('color', np.concatenate([lin, np.ones((len(lin), 1))], axis=1).astype(np.float32).ravel())
-        va = me.attributes.new('slipstream_value', 'FLOAT', 'POINT')
+        va = me.attributes.new('birdaero_value', 'FLOAT', 'POINT')
         va.data.foreach_set('value', np.nan_to_num(vals.ravel()).astype(np.float32))
         me.color_attributes.active_color = ca
         obj = _replace_object(scene, name, me)
         obj.matrix_world = _grid_to_world(meta)
-        me.materials.append(_material("Slipstream Slice", _build_attr_material))
+        me.materials.append(_material("BIRDaero Slice", _build_attr_material))
         obj['bird_plane'] = json.dumps(dict(axis=axis, k=k, mode=mode, case=meta.get('case', '')))
-        st = getattr(scene, 'slipstream', None)
+        st = getattr(scene, 'birdaero', None)
         if hidden is not None:
             obj.hide_viewport, obj.hide_render = hidden
         elif st is not None and not st.show_planes:
@@ -1580,9 +1583,8 @@ if bpy is not None:
                  'cells_along', 'cross_cells')
 
     def _result_path(case):
-        base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), '.local', 'share')
         safe = "".join(ch if ch.isalnum() or ch in "-_. " else "_" for ch in (case or 'model')).strip() or 'model'
-        return os.path.join(base, 'SlipstreamAero', 'results', safe + '.pkl')
+        return os.path.join(fx_backend.data_root(), 'results', safe + '.pkl')
 
     def _save_last(st):
         """Keep the flow field of the last run on disk, so planes and visuals can be rebuilt after a restart."""
@@ -1661,19 +1663,19 @@ if bpy is not None:
         bad = ~np.isfinite(cp)
         col = fields.srgb_to_linear(fields.ramp((np.nan_to_num(cp) + 1.5) / 2.5))
         col[bad] = 0.35
-        name = 'Slipstream Cp'
+        name = 'BIRDaero Cp'
         if name in me.color_attributes:
             me.color_attributes.remove(me.color_attributes[name])
         ca = me.color_attributes.new(name, 'FLOAT_COLOR', 'POINT')
         ca.data.foreach_set('color', np.concatenate([col, np.ones((nv, 1))], axis=1).astype(np.float32).ravel())
         me.color_attributes.active_color = ca
-        if 'slipstream_cp' in me.attributes:
-            me.attributes.remove(me.attributes['slipstream_cp'])
-        a = me.attributes.new('slipstream_cp', 'FLOAT', 'POINT')
+        if 'birdaero_cp' in me.attributes:
+            me.attributes.remove(me.attributes['birdaero_cp'])
+        a = me.attributes.new('birdaero_cp', 'FLOAT', 'POINT')
         a.data.foreach_set('value', np.nan_to_num(cp).astype(np.float32))
-        if 'slipstream_cp_valid' in me.attributes:
-            me.attributes.remove(me.attributes['slipstream_cp_valid'])
-        v = me.attributes.new('slipstream_cp_valid', 'FLOAT', 'POINT')
+        if 'birdaero_cp_valid' in me.attributes:
+            me.attributes.remove(me.attributes['birdaero_cp_valid'])
+        v = me.attributes.new('birdaero_cp_valid', 'FLOAT', 'POINT')
         v.data.foreach_set('value', (~bad).astype(np.float32))
         me.update()
 
@@ -1694,18 +1696,18 @@ if bpy is not None:
         if st.show_tunnel:
             attempt("tunnel", _build_tunnel_box, scene, meta)
         else:
-            _remove_object(_oname(scene, "Slipstream Tunnel"))
+            _remove_object(_oname(scene, "BIRDaero Tunnel"))
         if fld is None:  # OpenFOAM run without a sampled flow grid
-            _remove_object(_oname(scene, "Slipstream Streamlines"))
-            _remove_object(_oname(scene, "Slipstream Slice"))
+            _remove_object(_oname(scene, "BIRDaero Streamlines"))
+            _remove_object(_oname(scene, "BIRDaero Slice"))
         elif st.make_lines and meta.get('box'):
             attempt("streamlines", _build_streamlines, scene, st, fld, solid, meta)
         else:
-            _remove_object(_oname(scene, "Slipstream Streamlines"))
+            _remove_object(_oname(scene, "BIRDaero Streamlines"))
         if st.make_slice and fld is not None:
             attempt("slice", _build_slice, scene, st, fld, solid, meta)
         elif fld is not None:
-            _remove_object(_oname(scene, "Slipstream Slice"))
+            _remove_object(_oname(scene, "BIRDaero Slice"))
         if fld is not None:
             attempt("planes", _rebuild_planes, scene, st, fld, solid, meta)
         if st.make_pressure:
@@ -1726,8 +1728,8 @@ if bpy is not None:
                                 sp.shading.color_type = 'VERTEX'
 
     # ------------------------------------------------------------------ operators
-    class SLIPSTREAM_OT_run(bpy.types.Operator):
-        bl_idname = "slipstream.run"
+    class BIRDAERO_OT_run(bpy.types.Operator):
+        bl_idname = "birdaero.run"
         bl_label = "Run Wind Tunnel"
         bl_description = "Voxelize the selected meshes and run the air simulation in the background"
 
@@ -1736,7 +1738,7 @@ if bpy is not None:
             return not RUN and bool(_targets(context))
 
         def execute(self, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             objs = _targets(context)
             dg = context.evaluated_depsgraph_get()
             parts = [t for t in (_object_triangles(o, dg) for o in objs) if len(t)]
@@ -1806,13 +1808,12 @@ if bpy is not None:
         def _start_of(self, context, st, objs, allT, R_full, mpu, unit):
             T = (allT.reshape(-1, 3) @ R_full.T * mpu).reshape(-1, 3, 3)  # tunnel axes, metres
             Pw, Nw, counts = _vertex_probes(objs)
-            base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
             name = of_backend.re.sub(r'[^A-Za-z0-9_.-]+', '_', RUN['case'])[:60] or 'case'
-            st.case_dir = os.path.join(base, 'SlipstreamAero', 'openfoam', name)
+            st.case_dir = os.path.join(fx_backend.data_root(), 'openfoam', name)
             st.grid_info = ""
             st.wheel_info = ""
             st.re_sim = st.re_real
-            _remove_object(_oname(context.scene, "Slipstream Wheels"))
+            _remove_object(_oname(context.scene, "BIRDaero Wheels"))
             job = dict(T=T, speed=st.speed, quality=st.of_quality, ground=st.ground, spin=st.spin_wheels,
                        cores=st.of_cores, gap=st.gap * unit, skin=st.of_skin, name=name, case_dir=st.case_dir,
                        R_full=R_full, mpu=mpu)
@@ -1850,7 +1851,7 @@ if bpy is not None:
             if cal_note:
                 notes.append(cal_note)
             st.note = " ".join(notes)
-            st.case_dir = os.path.join(fx_dir, 'slipstream_case')
+            st.case_dir = os.path.join(fx_dir, 'birdaero_case')
             meta = dict(M=M, R_full=R_full, dims=(plan.W, plan.H, plan.D), u0=plan.lbm_u, box=None, frontal=1,
                         m_per_cell=plan.dx, speed=st.speed, plan=plan, counts=counts, cross_cells=plan.H * plan.D,
                         cal=cal, case=RUN['case'], cells_along=plan.L_cells)
@@ -1859,13 +1860,13 @@ if bpy is not None:
             RUN.update(kind='FX', job=job, target=_fx_worker, finalize=_fx_finalize, meta=meta)
             return True
 
-    class SLIPSTREAM_OT_check_openfoam(bpy.types.Operator):
-        bl_idname = "slipstream.check_openfoam"
+    class BIRDAERO_OT_check_openfoam(bpy.types.Operator):
+        bl_idname = "birdaero.check_openfoam"
         bl_label = "Check OpenFOAM"
         bl_description = "Look for OpenFOAM in WSL (takes a few seconds the first time WSL starts)"
 
         def execute(self, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             env = of_backend.find_openfoam()
             if 'error' in env:
                 st.of_env = env['error'] + " " + env['help']
@@ -1876,8 +1877,8 @@ if bpy is not None:
                 self.report({'INFO'}, st.of_env)
             return {'FINISHED'}
 
-    class SLIPSTREAM_OT_stop(bpy.types.Operator):
-        bl_idname = "slipstream.stop"
+    class BIRDAERO_OT_stop(bpy.types.Operator):
+        bl_idname = "birdaero.stop"
         bl_label = "Stop"
         bl_description = "Stop the simulation and build visuals from the flow so far"
 
@@ -1889,27 +1890,27 @@ if bpy is not None:
             RUN['stop'] = True
             return {'FINISHED'}
 
-    class SLIPSTREAM_OT_update(bpy.types.Operator):
-        bl_idname = "slipstream.update_visuals"
+    class BIRDAERO_OT_update(bpy.types.Operator):
+        bl_idname = "birdaero.update_visuals"
         bl_label = "Update Visuals"
         bl_description = "Rebuild streamlines, slice and surface colours from the last run (e.g. after moving the slice)"
 
         @classmethod
         def poll(cls, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             return not RUN and (bool(LAST) or bool(st.result_file and os.path.exists(st.result_file)))
 
         def execute(self, context):
-            if not _ensure_last(context.scene.slipstream):
+            if not _ensure_last(context.scene.birdaero):
                 self.report({'WARNING'}, "The flow data of the last run is not available: run the simulation again")
                 return {'CANCELLED'}
-            build_outputs(context.scene, context.scene.slipstream)
+            build_outputs(context.scene, context.scene.birdaero)
             return {'FINISHED'}
 
-    class SLIPSTREAM_OT_clear(bpy.types.Operator):
-        bl_idname = "slipstream.clear"
+    class BIRDAERO_OT_clear(bpy.types.Operator):
+        bl_idname = "birdaero.clear"
         bl_label = "Clear Results"
-        bl_description = ("Delete the Slipstream objects and give the models their own materials back (the surface "
+        bl_description = ("Delete the BIRDaero objects and give the models their own materials back (the surface "
                           "pressure attributes stay on the meshes)")
 
         def execute(self, context):
@@ -1938,8 +1939,8 @@ if bpy is not None:
     def _inside(r, event):
         return r.x <= event.mouse_x < r.x + r.width and r.y <= event.mouse_y < r.y + r.height
 
-    class SLIPSTREAM_OT_add_plane(bpy.types.Operator):
-        bl_idname = "slipstream.add_plane"
+    class BIRDAERO_OT_add_plane(bpy.types.Operator):
+        bl_idname = "birdaero.add_plane"
         bl_label = "Add Plane"
         bl_description = ("Click on the model to add a flow plane through that point. Keep clicking to add more; "
                           "switch the plane with the Y / Z / X buttons or keys; Esc or right-click to finish. "
@@ -1953,13 +1954,13 @@ if bpy is not None:
 
         @classmethod
         def poll(cls, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             return not RUN and (bool(LAST) or bool(st.result_file and os.path.exists(st.result_file)))
 
         def _status(self, context):
             try:
                 context.workspace.status_text_set(
-                    "BIRD: click on the model to add a %s plane  \u00b7  Y / Z / X: change plane  \u00b7  "
+                    "BIRDaero: click on the model to add a %s plane  \u00b7  Y / Z / X: change plane  \u00b7  "
                     "Esc / right-click: done" % PICK_LABEL[self._axis])
             except Exception:
                 pass
@@ -1970,7 +1971,7 @@ if bpy is not None:
                 PICKER['op']._axis = self.axis
                 PICKER['op']._status(context)
                 return {'CANCELLED'}
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             if not _ensure_last(st) or LAST.get('field') is None:
                 self.report({'WARNING'}, "No flow data from the last run: run the simulation first")
                 return {'CANCELLED'}
@@ -2045,14 +2046,14 @@ if bpy is not None:
                 g = meta['M'] @ np.array([loc.x, loc.y, loc.z, 1.0])
                 k = int(np.floor(g[PLANE_AXES[self._axis]]))
                 obj = _build_plane(context.scene, LAST['field'], LAST['solid'], meta, self._axis, k,
-                                   context.scene.slipstream.slice_mode)
+                                   context.scene.birdaero.slice_mode)
                 if obj is not None:
                     self.added.append(_plane_short(obj.name))
                 return {'RUNNING_MODAL'}
             return {'PASS_THROUGH'}
 
-    class SLIPSTREAM_OT_remove_planes(bpy.types.Operator):
-        bl_idname = "slipstream.remove_planes"
+    class BIRDAERO_OT_remove_planes(bpy.types.Operator):
+        bl_idname = "birdaero.remove_planes"
         bl_label = "Remove Planes"
         bl_description = "Delete the planes added by clicking on the model (the main slice stays)"
         bl_options = {'REGISTER', 'UNDO'}
@@ -2064,8 +2065,8 @@ if bpy is not None:
             self.report({'INFO'}, "Removed %d plane%s" % (len(objs), '' if len(objs) == 1 else 's'))
             return {'FINISHED'}
 
-    class SLIPSTREAM_OT_remove_plane(bpy.types.Operator):
-        bl_idname = "slipstream.remove_plane"
+    class BIRDAERO_OT_remove_plane(bpy.types.Operator):
+        bl_idname = "birdaero.remove_plane"
         bl_label = "Remove Plane"
         bl_description = "Delete this plane"
         bl_options = {'REGISTER', 'UNDO'}
@@ -2078,8 +2079,8 @@ if bpy is not None:
             _remove_object(self.name)
             return {'FINISHED'}
 
-    class SLIPSTREAM_OT_pressure_view(bpy.types.Operator):
-        bl_idname = "slipstream.pressure_view"
+    class BIRDAERO_OT_pressure_view(bpy.types.Operator):
+        bl_idname = "birdaero.pressure_view"
         bl_label = "Pressure Colours"
         bl_description = "Switch the measured models between the pressure material and their own materials"
         bl_options = {'REGISTER', 'UNDO'}
@@ -2096,7 +2097,7 @@ if bpy is not None:
             if not objs:
                 self.report({'WARNING'}, "No surface pressure yet: run a simulation with Surface Pressure on")
                 return {'CANCELLED'}
-            n = _apply_pressure_material(context.scene.slipstream, objs)
+            n = _apply_pressure_material(context.scene.birdaero, objs)
             for area in context.screen.areas:  # colours need Material Preview or Rendered shading
                 if area.type == 'VIEW_3D':
                     for sp in area.spaces:
@@ -2105,11 +2106,11 @@ if bpy is not None:
             self.report({'INFO'}, "Pressure material on %d object%s" % (n, '' if n == 1 else 's'))
             return {'FINISHED'}
 
-    class SLIPSTREAM_OT_reset(bpy.types.Operator):
-        bl_idname = "slipstream.reset"
+    class BIRDAERO_OT_reset(bpy.types.Operator):
+        bl_idname = "birdaero.reset"
         bl_label = "Reset"
-        bl_description = ("Stop any run, clear the results and put every BIRD setting back to its default "
-                          "(Slipstream objects in the scene are kept; use the bin button in Visuals to delete them)")
+        bl_description = ("Stop any run, clear the results and put every BIRDaero setting back to its default "
+                          "(BIRDaero objects in the scene are kept; use the bin button in Visuals to delete them)")
 
         def invoke(self, context, event):
             return context.window_manager.invoke_confirm(self, event)
@@ -2117,7 +2118,7 @@ if bpy is not None:
         def execute(self, context):
             _abort_run(kill=True)
             LAST.clear()
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             for p in st.bl_rna.properties:
                 if p.identifier != 'rna_type':
                     st.property_unset(p.identifier)
@@ -2137,14 +2138,14 @@ if bpy is not None:
     def _fmt_n(f):
         return ('%s kN' % _sig2(f / 1000)) if abs(f) >= 1000 else ('%s N' % _sig2(f))
 
-    class SLIPSTREAM_PT_main(bpy.types.Panel):
+    class BIRDAERO_PT_main(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "BIRD"
+        bl_category = "BIRDaero"
         bl_label = "Wind Tunnel"
 
         def draw(self, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             L = self.layout
             L.prop(st, "engine", text="")
             fx = st.engine == 'FLUIDX3D'
@@ -2192,7 +2193,7 @@ if bpy is not None:
                 col.prop(st, "of_skin")
                 col.prop(st, "of_cores")
                 r = L.row()
-                r.operator("slipstream.check_openfoam", icon='CONSOLE')
+                r.operator("birdaero.check_openfoam", icon='CONSOLE')
                 if st.of_env:
                     box = L.box()
                     for line in _wrap(st.of_env, _chars(context))[:10]:
@@ -2219,14 +2220,14 @@ if bpy is not None:
                     parts.append("%d:%02d left" % (int(st.eta) // 60, int(st.eta) % 60))
                 if parts:
                     L.label(text="  ·  ".join(parts))
-                L.operator("slipstream.stop", icon='CANCEL', text="Stop (keep results so far)")
+                L.operator("birdaero.stop", icon='CANCEL', text="Stop (keep results so far)")
             else:
                 n = len(_targets(context))
                 r = L.row(align=True)
                 r.scale_y = 1.3
-                r.operator("slipstream.run", icon='PLAY',
+                r.operator("birdaero.run", icon='PLAY',
                            text="Run on %d object%s" % (n, '' if n == 1 else 's') if n else "Select a mesh")
-                r.operator("slipstream.reset", icon='LOOP_BACK', text="Reset")
+                r.operator("birdaero.reset", icon='LOOP_BACK', text="Reset")
                 if st.status:
                     L.label(text=st.status)
             if st.grid_info:
@@ -2238,15 +2239,15 @@ if bpy is not None:
             if (of or fx) and RUN and RUN.get('info', {}).get('last_log') and (of or st.status.startswith(('getting', 'compiling'))):
                 L.label(text=RUN['info']['last_log'][:60], icon='CONSOLE')
 
-    class SLIPSTREAM_PT_results(bpy.types.Panel):
+    class BIRDAERO_PT_results(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "BIRD"
+        bl_category = "BIRDaero"
         bl_label = "Results"
-        bl_parent_id = "SLIPSTREAM_PT_main"
+        bl_parent_id = "BIRDAERO_PT_main"
 
         def draw(self, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             L = self.layout
             if not st.has_result:
                 L.label(text={'FLUIDX3D': "Numbers appear once the averaging starts",
@@ -2325,8 +2326,8 @@ if bpy is not None:
                     for line in _wrap(text, _chars(context) - 3):
                         c.label(text="   " + line)
 
-    class SLIPSTREAM_OT_clear_history(bpy.types.Operator):
-        bl_idname = "slipstream.clear_history"
+    class BIRDAERO_OT_clear_history(bpy.types.Operator):
+        bl_idname = "birdaero.clear_history"
         bl_label = "Clear History"
         bl_description = "Forget the list of earlier runs (results on the objects stay)"
 
@@ -2334,20 +2335,20 @@ if bpy is not None:
             return context.window_manager.invoke_confirm(self, event)
 
         def execute(self, context):
-            context.scene.slipstream.history = "[]"
+            context.scene.birdaero.history = "[]"
             return {'FINISHED'}
 
-    class SLIPSTREAM_PT_history(bpy.types.Panel):
+    class BIRDAERO_PT_history(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "BIRD"
+        bl_category = "BIRDaero"
         bl_label = "Compare Runs"
-        bl_parent_id = "SLIPSTREAM_PT_main"
+        bl_parent_id = "BIRDAERO_PT_main"
         bl_options = {'DEFAULT_CLOSED'}
 
         def draw(self, context):
             import json
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             L = self.layout
             try:
                 hist = json.loads(st.history or "[]")
@@ -2377,18 +2378,18 @@ if bpy is not None:
                     r.label(text=("%.3f (%.2f)" % (cd * _car_cal(cal, h.get('calv', 0)) + h.get('dcd', 0.0), cd)) if cal else ("- (%.2f)" % cd))
             if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
                 L.label(text="OF = OpenFOAM: Cd needs no calibration")
-            L.operator("slipstream.clear_history", icon='TRASH')
+            L.operator("birdaero.clear_history", icon='TRASH')
 
-    class SLIPSTREAM_PT_visuals(bpy.types.Panel):
+    class BIRDAERO_PT_visuals(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
-        bl_category = "BIRD"
+        bl_category = "BIRDaero"
         bl_label = "Visuals"
-        bl_parent_id = "SLIPSTREAM_PT_main"
+        bl_parent_id = "BIRDAERO_PT_main"
         bl_options = {'DEFAULT_CLOSED'}
 
         def draw(self, context):
-            st = context.scene.slipstream
+            st = context.scene.birdaero
             L = self.layout
             L.prop(st, "make_lines")
             sub = L.column(align=True)
@@ -2405,8 +2406,8 @@ if bpy is not None:
             row.prop(st, "cp_min")
             row.prop(st, "cp_max")
             row = sub.row(align=True)
-            row.operator("slipstream.pressure_view", text="Pressure", icon='SHADING_RENDERED').mode = 'PRESSURE'
-            row.operator("slipstream.pressure_view", text="Original Materials", icon='MATERIAL').mode = 'ORIGINAL'
+            row.operator("birdaero.pressure_view", text="Pressure", icon='SHADING_RENDERED').mode = 'PRESSURE'
+            row.operator("birdaero.pressure_view", text="Original Materials", icon='MATERIAL').mode = 'ORIGINAL'
             sub.prop(st, "show_colorbar")
             L.prop(st, "make_slice")
             sub = L.column(align=True)
@@ -2419,10 +2420,10 @@ if bpy is not None:
             row = col.row(align=True)
             picking = _picker_axis()
             for lab, ax in (("Y plane", 'FRONT'), ("Z plane", 'TOP'), ("X plane", 'SIDE')):
-                row.operator("slipstream.add_plane", text=lab, icon='EYEDROPPER', depress=(picking == ax)).axis = ax
+                row.operator("birdaero.add_plane", text=lab, icon='EYEDROPPER', depress=(picking == ax)).axis = ax
             if picking:
                 col.label(text="Picking: click on the model · Esc ends", icon='INFO')
-            row.operator("slipstream.remove_planes", text="", icon='TRASH')
+            row.operator("birdaero.remove_planes", text="", icon='TRASH')
             planes = sorted(_plane_objects(), key=lambda o: o.name)
             if planes:
                 col.prop(st, "show_planes", text="Planes (%d)" % len(planes))
@@ -2434,11 +2435,11 @@ if bpy is not None:
                     r.label(text=_plane_short(o.name), icon='MESH_PLANE')
                     r.prop(o, "hide_viewport", text="", emboss=False)
                     r.prop(o, "hide_render", text="", emboss=False)
-                    r.operator("slipstream.remove_plane", text="", icon='X', emboss=False).name = o.name
+                    r.operator("birdaero.remove_plane", text="", icon='X', emboss=False).name = o.name
             L.prop(st, "show_tunnel")
             row = L.row(align=True)
-            row.operator("slipstream.update_visuals", icon='FILE_REFRESH')
-            row.operator("slipstream.clear", icon='TRASH', text="")
+            row.operator("birdaero.update_visuals", icon='FILE_REFRESH')
+            row.operator("birdaero.clear", icon='TRASH', text="")
 
     def _sig_k(v):
         return ('%.1f M' % (v / 1e6)) if v >= 1e6 else ('%d k' % round(v / 1e3)) if v >= 1e3 else '%d' % round(v)
@@ -2470,14 +2471,120 @@ if bpy is not None:
         LAST.clear()
         PICKER.clear()
 
-    CLASSES = (SlipstreamPreferences, SlipstreamSettings, SLIPSTREAM_OT_run, SLIPSTREAM_OT_check_openfoam, SLIPSTREAM_OT_stop, SLIPSTREAM_OT_update, SLIPSTREAM_OT_clear, SLIPSTREAM_OT_add_plane, SLIPSTREAM_OT_remove_planes, SLIPSTREAM_OT_remove_plane, SLIPSTREAM_OT_pressure_view, SLIPSTREAM_OT_reset, SLIPSTREAM_OT_clear_history,
-               SLIPSTREAM_PT_main, SLIPSTREAM_PT_results, SLIPSTREAM_PT_history, SLIPSTREAM_PT_visuals)
+    # ------------------------------------------------------------------ files from "Slipstream Aero" / "BIRD" (< v0.7.0)
+    LEGACY_BLOCK = re.compile(r'^Slipstream (Tunnel|Streamlines|Slice|Wheels|Plane|Pressure|Tubes)\b')
+    LEGACY_COLL = re.compile(r'^Slipstream( \(.*\))?$')
+    LEGACY_ATTRS = (('slipstream_cp_valid', 'birdaero_cp_valid'), ('slipstream_cp', 'birdaero_cp'),
+                    ('slipstream_value', 'birdaero_value'), ('Slipstream Cp', 'BIRDaero Cp'))
+    LEGACY_NODE_ATTRS = dict(LEGACY_ATTRS + (('Slipstream', 'BIRDaero'),))
+
+    def _copy_legacy_settings(old, st):
+        """Copy stored values of the old 'slipstream' settings group into the BIRDaero settings through RNA, so menu
+        values (stored as numbers) and switches come out right. Unknown or removed settings are skipped."""
+        n = 0
+        props = st.bl_rna.properties
+        for k in old.keys():
+            p = props.get(k)
+            if p is None or p.is_readonly or k == 'rna_type':
+                continue
+            v = old[k]
+            try:
+                if p.type == 'ENUM':
+                    ident = next((it.identifier for it in p.enum_items if it.value == v), None) if isinstance(v, int) else v
+                    if ident is None:
+                        continue
+                    setattr(st, k, ident)
+                elif p.type == 'BOOLEAN':
+                    setattr(st, k, bool(v))
+                elif p.type in ('INT', 'FLOAT') and getattr(p, 'array_length', 0):
+                    setattr(st, k, list(v))
+                else:
+                    setattr(st, k, v)
+                n += 1
+            except Exception:
+                pass
+        return n
+
+    def _migrate_legacy():
+        """Bring scenes made by Slipstream Aero / BIRD (before v0.7.0) to the BIRDaero names: scene settings and
+        results, result objects, collections, materials, node groups, mesh attributes and the saved-material marks.
+        Only the add-on's own data-blocks are renamed. Safe to call again. Returns the number of changes."""
+        n = 0
+        for sc in bpy.data.scenes:
+            if sc.library is not None:
+                continue
+            store = sc.bl_system_properties_get() if hasattr(sc, 'bl_system_properties_get') else sc
+            old = store.get('slipstream') if store is not None else None
+            if old is not None and hasattr(old, 'keys'):
+                n += _copy_legacy_settings(old, sc.birdaero)
+                try:
+                    del store['slipstream']
+                except Exception:
+                    pass
+            st = sc.birdaero
+            for key in ('result_file', 'case_dir'):
+                val = getattr(st, key, '')
+                if val and ('SlipstreamAero' in val or 'slipstream_case' in val):
+                    cand = val.replace('SlipstreamAero', 'BIRDaero').replace('slipstream_case', 'birdaero_case')
+                    if os.path.exists(cand) or not os.path.exists(val):
+                        setattr(st, key, cand)
+                        n += 1
+        for coll, rx in ((bpy.data.collections, LEGACY_COLL), (bpy.data.objects, LEGACY_BLOCK), (bpy.data.meshes, LEGACY_BLOCK),
+                         (bpy.data.materials, LEGACY_BLOCK), (bpy.data.node_groups, LEGACY_BLOCK), (bpy.data.curves, LEGACY_BLOCK)):
+            for idb in list(coll):
+                if idb.library is None and rx.match(idb.name):
+                    new = 'BIRDaero' + idb.name[len('Slipstream'):]
+                    if coll.get(new) is None:
+                        idb.name = new
+                        n += 1
+        for me in bpy.data.meshes:
+            if me.library is not None:
+                continue
+            pairs = LEGACY_ATTRS + ((('Slipstream', 'BIRDaero'),) if me.name.startswith('BIRDaero ') else ())
+            for a_old, a_new in pairs:
+                a = me.attributes.get(a_old)
+                if a is not None and me.attributes.get(a_new) is None:
+                    a.name = a_new
+                    n += 1
+        for ob in bpy.data.objects:
+            if ob.library is None and 'slipstream_materials' in ob and 'birdaero_materials' not in ob:
+                ob['birdaero_materials'] = ob['slipstream_materials']
+                del ob['slipstream_materials']
+                n += 1
+        for mat in bpy.data.materials:
+            if mat.library is not None or not mat.name.startswith('BIRDaero ') or not mat.node_tree:
+                continue
+            for node in mat.node_tree.nodes:
+                if node.bl_idname == 'ShaderNodeAttribute' and node.attribute_name in LEGACY_NODE_ATTRS:
+                    node.attribute_name = LEGACY_NODE_ATTRS[node.attribute_name]
+                    n += 1
+                elif node.bl_idname == 'ShaderNodeVertexColor' and node.layer_name in LEGACY_NODE_ATTRS:
+                    node.layer_name = LEGACY_NODE_ATTRS[node.layer_name]
+                    n += 1
+        return n
+
+    @bpy.app.handlers.persistent
+    def _on_load_post(_):
+        try:
+            _migrate_legacy()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+    def _migrate_soon():
+        _on_load_post(None)
+        return None
+
+    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history,
+               BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_history, BIRDAERO_PT_visuals)
 
     def register():
         for c in CLASSES:
             bpy.utils.register_class(c)
-        bpy.types.Scene.slipstream = PointerProperty(type=SlipstreamSettings)
+        bpy.types.Scene.birdaero = PointerProperty(type=BirdaeroSettings)
         bpy.app.handlers.load_pre.append(_on_load)
+        bpy.app.handlers.load_post.append(_on_load_post)
+        bpy.app.timers.register(_migrate_soon, first_interval=0.5)  # the file that is open while the add-on is enabled
         BAR_HANDLE.append(bpy.types.SpaceView3D.draw_handler_add(_draw_colorbar, (), 'WINDOW', 'POST_PIXEL'))
 
     def unregister():
@@ -2491,6 +2598,10 @@ if bpy is not None:
                 pass
         if _on_load in bpy.app.handlers.load_pre:
             bpy.app.handlers.load_pre.remove(_on_load)
-        del bpy.types.Scene.slipstream
+        if _on_load_post in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.remove(_on_load_post)
+        if bpy.app.timers.is_registered(_migrate_soon):
+            bpy.app.timers.unregister(_migrate_soon)
+        del bpy.types.Scene.birdaero
         for c in reversed(CLASSES):
             bpy.utils.unregister_class(c)

@@ -1,8 +1,11 @@
-# BIRD – virtual wind tunnel for Blender (v0.6.3)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.7.0)
 
-Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
-the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
-results made with earlier versions keep working.
+Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
+the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
+the materials and attributes, and the data folder `%LOCALAPPDATA%\BIRDaero`. **Upgrading:** remove the old "BIRD"
+extension first (Preferences > Get Extensions), then install BIRDaero. Scenes, results and materials made with
+earlier versions are converted automatically when a file is opened, and the old `SlipstreamAero` data folder
+(FluidX3D build, saved results) is moved to `BIRDaero` on first start; FluidX3D is rebuilt once.
 
 A virtual wind tunnel inside Blender with three engines:
 
@@ -36,10 +39,10 @@ A virtual wind tunnel inside Blender with three engines:
 1. **Geometry:** the selected meshes are taken in real-world size. Interior parts (seats, engine bay, hidden geometry)
    are left out (*Outer Skin Only*), the tyres are found where the model touches the ground (no part names needed) and
    get their own patches, and the frontal area is measured.
-2. **Case:** a complete OpenFOAM case is written to `%LOCALAPPDATA%\SlipstreamAero\openfoam\<model>`:
+2. **Case:** a complete OpenFOAM case is written to `%LOCALAPPDATA%\BIRDaero\openfoam\<model>`:
    tunnel 10 car lengths long (3 in front), blockage about 1.5 %; ground plane 1 cm above the tyre bottoms (contact
    patch); refinement around the car, the underbody and the wake; 2–3 boundary layers.
-3. **Run** (inside WSL, in `~/slipstream_openfoam/<model>`): blockMesh → snappyHexMesh → potentialFoam → simpleFoam,
+3. **Run** (inside WSL, in `~/birdaero_openfoam/<model>`): blockMesh → snappyHexMesh → potentialFoam → simpleFoam,
    in parallel on the chosen number of cores. The road moves at the air speed and the tyres turn at road speed
    (rotating wall) when *Spinning Wheels* is on.
 4. **Results:** Cd, Cl, Cs averaged over the last 30 % of the iterations; time-averaged pressure on the car's surface
@@ -68,8 +71,8 @@ A virtual wind tunnel inside Blender with three engines:
 * **git** (or download FluidX3D as a zip yourself and point the add-on preferences at the folder).
 
 On the first run the add-on clones FluidX3D into
-`%LOCALAPPDATA%\SlipstreamAero\FluidX3D` (Linux/macOS: `~/.local/share/SlipstreamAero/FluidX3D`). It then
-replaces `src/setup.cpp` with the wind tunnel setup in `fluidx3d/slipstream_setup.cpp` and switches the needed
+`%LOCALAPPDATA%\BIRDaero\FluidX3D` (Linux/macOS: `~/.local/share/BIRDaero/FluidX3D`). It then
+replaces `src/setup.cpp` with the wind tunnel setup in `fluidx3d/birdaero_setup.cpp` and switches the needed
 extensions in `src/defines.hpp` (originals kept as `.orig`). Then it compiles. Later runs reuse that build.
 
 ## Install
@@ -78,7 +81,7 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 ## Use
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
-2. Sidebar (N) > **BIRD**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
+2. Sidebar (N) > **BIRDaero**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
    For FluidX3D with Car calibration, tick *Electric car* for an electric car. Unticked (combustion engine), 0.08
    is added for the radiator airflow and rough underbody that imported models leave out (v0.6.3).
    Under *Real Length* the panel shows the model's measured length (along the flow), width (mirrors included) and
@@ -96,9 +99,9 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
      region around the model, are coloured like the slice (*Show*: speed, pressure or swirl) and are rebuilt by
      *Update Visuals*; the bin button removes them all. Below the buttons, **Planes** shows or hides all of them at once
      (viewport and render), and the list has an eye, a camera and a ✕ for each plane (v0.5.7). The flow data of the last run is kept on disk
-     (`%LOCALAPPDATA%\SlipstreamAero\results`), so planes can be added after reopening Blender too.
-   * **Surface pressure** on your meshes: `Slipstream Cp` colour attribute and `slipstream_cp` float.
-     With *Pressure Material* on (v0.5.2), the model also gets the **Slipstream Pressure** material, so the colours show
+     (`%LOCALAPPDATA%\BIRDaero\results`), so planes can be added after reopening Blender too.
+   * **Surface pressure** on your meshes: `BIRDaero Cp` colour attribute and `birdaero_cp` float.
+     With *Pressure Material* on (v0.5.2), the model also gets the **BIRDaero Pressure** material, so the colours show
      in Material Preview and in renders (red = high pressure, blue = suction, grey = no reading). It is put on through
      object-level material slots, so your own materials stay untouched: **Original Materials** (or Clear Results)
      brings them back. *Cp min / Cp max* set the colour range.
@@ -211,7 +214,7 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
 ## Licences
 * **OpenFOAM** (openfoam.com) is free software under the GNU GPL v3. It is not bundled or modified: you install it in
   WSL yourself, and the add-on only writes input files for it and reads its output.
-* BIRD add-on code: MIT (see LICENSE). The CPU solver is a port of Slipstream (MIT, Claas Kuhnen).
+* BIRDaero add-on code: MIT (see LICENSE). The CPU solver is a port of Slipstream (MIT, Claas Kuhnen).
 * **FluidX3D is not included.** It is downloaded from its official repository and used under its own licence:
   free for public research, education and personal use; **no commercial and no military use**; altered versions
   must be marked as such. The setup file this add-on installs is marked as an altered file. See FluidX3D's

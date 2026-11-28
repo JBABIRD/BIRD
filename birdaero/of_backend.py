@@ -1,4 +1,4 @@
-# Slipstream Aero - OpenFOAM engine (OpenFOAM v2606 from openfoam.com, run inside WSL2 Ubuntu).
+# BIRDaero - OpenFOAM engine (OpenFOAM v2606 from openfoam.com, run inside WSL2 Ubuntu).
 #
 # The add-on writes a complete steady RANS case (snappyHexMesh + simpleFoam, k-omega SST with wall functions) for
 # the selected model, copies it into the WSL home folder, runs it there and reads back:
@@ -221,7 +221,7 @@ def write_stl(path, name, tris):
     rec['n'] = n
     rec['v'] = t.reshape(-1, 9)
     with open(path, 'wb') as f:
-        f.write(("Slipstream Aero %s" % name).encode('ascii', 'replace')[:80].ljust(80, b' '))
+        f.write(("BIRDaero %s" % name).encode('ascii', 'replace')[:80].ljust(80, b' '))
         f.write(np.uint32(len(t)).tobytes())
         f.write(rec.tobytes())
 
@@ -383,7 +383,7 @@ class Case:
         for rel, text in files.items():
             with open(os.path.join(case_dir, *rel.split('/')), 'w', encoding='ascii', newline='\n') as f:
                 f.write(text)
-        with open(os.path.join(case_dir, 'slipstream.txt'), 'w', encoding='ascii', newline='\n') as f:
+        with open(os.path.join(case_dir, 'birdaero.txt'), 'w', encoding='ascii', newline='\n') as f:
             f.write("speed=%.6f\narea=%.6f\niters=%d\nquality=%s\nwheels=%d\nspin=%d\nest_cells=%d\n"
                     % (self.V, self.area, self.q['iters'], self.q['key'], len(self.wheels), int(self.spin),
                        self.est_cells))
@@ -434,7 +434,7 @@ class Case:
         by controlDict at the functions level (an #include inside the sets list is not read by OpenFOAM)."""
         P = self.grid_points()
         body = '\n'.join("                (%.5f %.5f %.5f)" % tuple(p) for p in P)
-        return ("// sample grid for the Blender visuals (written by Slipstream Aero)\n"
+        return ("// sample grid for the Blender visuals (written by BIRDaero)\n"
                 "gridSample\n{\n    type            sets;\n    libs            (sampling);\n    writeControl    writeTime;\n"
                 "    setFormat       raw;\n    interpolationScheme cellPoint;\n    fields          (UMean pMean U p);\n"
                 "    sets\n    (\n        grid\n        {\n            type        cloud;\n            axis        xyz;\n"
@@ -525,7 +525,7 @@ class Case:
 
 # ====================================================================================================== dictionaries
 HEADER = """/*--------------------------------*- C++ -*----------------------------------*\\
-  Written by Slipstream Aero (Blender add-on) for OpenFOAM v2606 (openfoam.com)
+  Written by BIRDaero (Blender add-on) for OpenFOAM v2606 (openfoam.com)
 \\*---------------------------------------------------------------------------*/
 FoamFile
 {
@@ -906,17 +906,17 @@ RAS
 // ************************************************************************* //
 """
 
-# Every step echoes a SLIPSTREAM marker for the progress bar; logs are kept for troubleshooting.
+# Every step echoes a BIRDAERO marker for the progress bar; logs are kept for troubleshooting.
 ALLRUN = r"""#!/bin/bash
-# Written by Slipstream Aero (Blender add-on). Runs the whole case; logs are in log.*
+# Written by BIRDaero (Blender add-on). Runs the whole case; logs are in log.*
 cd "${0%%/*}" || exit 1
 NP=%(n)d
 run() { # run <log> <command...>
     local log=$1; shift
-    echo "SLIPSTREAM step=$log"
+    echo "BIRDAERO step=$log"
     "$@" > log.$log 2>&1
     local rc=$?
-    if [ $rc -ne 0 ]; then echo "SLIPSTREAM failed=$log"; tail -n 30 log.$log; exit $rc; fi
+    if [ $rc -ne 0 ]; then echo "BIRDAERO failed=$log"; tail -n 30 log.$log; exit $rc; fi
 }
 runpar() { # runpar <log> <command...>  (parallel when NP > 1)
     local log=$1; shift
@@ -924,7 +924,7 @@ runpar() { # runpar <log> <command...>  (parallel when NP > 1)
 }
 HASH=$(cat constant/triSurface/*.stl system/blockMeshDict system/snappyHexMeshDict system/decomposeParDict | md5sum | cut -c1-32)
 if [ -f mesh.hash ] && [ "$(cat mesh.hash)" = "$HASH" ] && { [ "$NP" -eq 1 ] && [ -d constant/polyMesh ] || [ -d processor0/constant/polyMesh ]; }; then
-    echo "SLIPSTREAM note=mesh reused (same model and mesh settings)"
+    echo "BIRDAERO note=mesh reused (same model and mesh settings)"
     rm -rf postProcessing log.potentialFoam log.simpleFoam
     for d in processor* .; do find "$d" -maxdepth 1 -regextype posix-extended -regex '.*/[0-9.e+-]+' -exec rm -rf {} + ; done
 else
@@ -932,7 +932,7 @@ else
     mkdir -p 0
     run blockMesh blockMesh
     if [ "$NP" -gt 1 ]; then run decomposePar decomposePar -force; fi
-    echo "SLIPSTREAM stage=mesh"
+    echo "BIRDAERO stage=mesh"
     runpar snappyHexMesh snappyHexMesh -overwrite
     echo "$HASH" > mesh.hash
 fi
@@ -942,21 +942,21 @@ else
     rm -rf 0; cp -r 0.orig 0
 fi
 if [ "$NP" -gt 1 ]; then mpirun --oversubscribe -np $NP checkMesh -constant -parallel > log.checkMesh 2>&1; else checkMesh -constant > log.checkMesh 2>&1; fi
-grep -h "cells:" log.checkMesh | head -n 1 | sed 's/^/SLIPSTREAM mesh /'
-echo "SLIPSTREAM stage=init"
+grep -h "cells:" log.checkMesh | head -n 1 | sed 's/^/BIRDAERO mesh /'
+echo "BIRDAERO stage=init"
 if [ "$NP" -gt 1 ]; then
-    mpirun --oversubscribe -np $NP potentialFoam -parallel -noFunctionObjects > log.potentialFoam 2>&1 || echo "SLIPSTREAM note=potentialFoam skipped"
+    mpirun --oversubscribe -np $NP potentialFoam -parallel -noFunctionObjects > log.potentialFoam 2>&1 || echo "BIRDAERO note=potentialFoam skipped"
 else
-    potentialFoam -noFunctionObjects > log.potentialFoam 2>&1 || echo "SLIPSTREAM note=potentialFoam skipped"
+    potentialFoam -noFunctionObjects > log.potentialFoam 2>&1 || echo "BIRDAERO note=potentialFoam skipped"
 fi
-echo "SLIPSTREAM stage=solve"
+echo "BIRDAERO stage=solve"
 if [ "$NP" -gt 1 ]; then
     mpirun --oversubscribe -np $NP simpleFoam -parallel 2>&1 | tee log.simpleFoam | grep --line-buffered -E "^Time = |FOAM FATAL|FOAM aborting"
 else
     simpleFoam 2>&1 | tee log.simpleFoam | grep --line-buffered -E "^Time = |FOAM FATAL|FOAM aborting"
 fi
-if grep -q "FOAM FATAL" log.simpleFoam || ! grep -q "^End" log.simpleFoam; then echo "SLIPSTREAM failed=simpleFoam"; tail -n 30 log.simpleFoam; exit 1; fi
-echo "SLIPSTREAM stage=done"
+if grep -q "FOAM FATAL" log.simpleFoam || ! grep -q "^End" log.simpleFoam; then echo "BIRDAERO failed=simpleFoam"; tail -n 30 log.simpleFoam; exit 1; fi
+echo "BIRDAERO stage=done"
 """
 
 
@@ -1036,7 +1036,7 @@ class Runner:
 
     @property
     def wsl_case(self):
-        return "$HOME/slipstream_openfoam/%s" % self.name
+        return "$HOME/birdaero_openfoam/%s" % self.name
 
     def _bash(self, script):
         return ['wsl', '-d', self.env['distro'], '--exec', 'bash', '-c', script]
@@ -1044,9 +1044,9 @@ class Runner:
     def start(self):
         src = wsl_path(self.case_dir)
         script = (
-            "source %(rc)s > /dev/null 2>&1 || { echo 'SLIPSTREAM failed=openfoam-env'; exit 1; }; "
+            "source %(rc)s > /dev/null 2>&1 || { echo 'BIRDAERO failed=openfoam-env'; exit 1; }; "
             "set -o pipefail; mkdir -p %(dst)s; rm -rf %(dst)s/system %(dst)s/0.orig %(dst)s/constant/triSurface %(dst)s/Allrun; "
-            "cp -r '%(src)s/system' '%(src)s/0.orig' '%(src)s/Allrun' '%(src)s/slipstream.txt' %(dst)s/ || exit 1; "
+            "cp -r '%(src)s/system' '%(src)s/0.orig' '%(src)s/Allrun' '%(src)s/birdaero.txt' %(dst)s/ || exit 1; "
             "mkdir -p %(dst)s/constant && cp -r '%(src)s/constant/.' %(dst)s/constant/ || exit 1; "
             "chmod +x %(dst)s/Allrun; %(dst)s/Allrun; rc=$?; "
             "cd %(dst)s; rm -rf '%(src)s/postProcessing' '%(src)s/logs'; mkdir -p '%(src)s/logs'; "
@@ -1063,7 +1063,7 @@ class Runner:
             if not line:
                 continue
             self.tail = (self.tail + [line])[-40:]
-            if line.startswith('SLIPSTREAM '):
+            if line.startswith('BIRDAERO '):
                 body = line[11:]
                 if body.startswith('stage='):
                     self.stage = body[6:]

@@ -1,12 +1,12 @@
 schema_version = "1.0.0"
 
-id = "slipstream_aero"
-version = "0.6.3"
-name = "BIRD"
+id = "birdaero"
+version = "0.7.0"
+name = "BIRDaero"
 tagline = "Virtual wind tunnel: FluidX3D GPU, OpenFOAM or CPU preview"
 maintainer = "JBABIRD"
 type = "add-on"
-website = "https://github.com/JBABIRD/BIRD"
+website = "https://github.com/JBABIRD/BIRDaero"
 tags = ["Physics", "Mesh"]
 
 blender_version_min = "4.2.0"

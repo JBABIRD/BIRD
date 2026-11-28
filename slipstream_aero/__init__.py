@@ -45,8 +45,8 @@ if bpy is not None:
         ("Calibrated Cd",
          "The number to compare with published drag coefficients (e.g. Taycan 0.22). It is the raw Cd scaled "
          "by a reference wind-tunnel test at the same grid. Lower = less air resistance. Checked on six real "
-         "cars: electric cars within about ±0.02. Game models have a closed front and a smooth floor, so for a "
-         "combustion car set Powertrain to 'Combustion engine' (+0.06): then within about ±0.03."),
+         "cars: within about ±0.03. Imported models have a closed front and a smooth floor, so for a combustion "
+         "car (Electric car unticked) 0.06 is added for the radiator airflow and the rough real underbody."),
         ("Calibrated drag · kW",
          "Air-resistance force on the model at the set air speed (in newtons), and the power needed only to "
          "push through the air at that speed. Both grow fast with speed (force with speed², power with speed³)."),
@@ -232,14 +232,13 @@ if bpy is not None:
             ('CAR', "Car (DrivAer)", "Scale drag by the DrivAerML car test: for cars and similar road vehicles"),
             ('BLUFF', "Bluff Body (Ahmed)", "Scale drag by the Ahmed body test: for simple blunt shapes"),
             ('NONE', "None", "Show only the raw FluidX3D drag")], default='CAR')
-        powertrain: EnumProperty(name="Powertrain", items=[
-            ('ELECTRIC', "Electric / closed front",
-             "No extra drag: a closed front and a flat floor, as game models have, match an electric car"),
-            ('COMBUSTION', "Combustion engine",
-             "Adds %.2f to the calibrated Cd for the radiator airflow and the rougher real underbody (exhaust, "
-             "suspension, tank) that game models leave out. Measured on three combustion cars (Lexus ES 300h, "
-             "Range Rover Velar, Range Rover L405): %.2f ± 0.02" % (0.06, 0.06))],
-            default='ELECTRIC', update=lambda self, ctx: _redraw_views())
+        electric_car: BoolProperty(
+            name="Electric car", default=False, update=lambda self, ctx: _redraw_views(),
+            description="Tick for an electric car. Unticked (combustion engine), 0.06 is added to the calibrated Cd "
+                        "for the radiator airflow and the rough real underbody (exhaust, suspension, tank) that "
+                        "imported models leave out. Measured on three combustion cars (Lexus ES 300h, Range Rover "
+                        "Velar, Range Rover L405): 0.06 ± 0.02. Electric cars have little cooling airflow and a flat "
+                        "battery floor, so nothing is added")
         resolution: EnumProperty(name="Resolution", items=RES_ITEMS, default='LOW')
         forward_axis: EnumProperty(name="Nose Direction", items=AXIS_ITEMS, default='NEG_Y',
                                    description="Which way the front of the model faces; the air blows at it")
@@ -813,7 +812,7 @@ if bpy is not None:
 
     def _extra_cd(st):
         """Cd that the closed, smooth model leaves out (combustion cars: radiator airflow, rough underbody)."""
-        if st.engine == 'FLUIDX3D' and st.calibration == 'CAR' and st.powertrain == 'COMBUSTION':
+        if st.engine == 'FLUIDX3D' and st.calibration == 'CAR' and not st.electric_car:
             return COMBUSTION_DCD
         return 0.0
 
@@ -2170,7 +2169,7 @@ if bpy is not None:
                 col.prop(st, "calibration")
                 sub = col.column(align=True)
                 sub.active = st.calibration == 'CAR'
-                sub.prop(st, "powertrain", text="")
+                sub.prop(st, "electric_car")
             elif of:
                 col.prop(st, "of_quality")
                 col.prop(st, "ground")

@@ -1,4 +1,4 @@
-# BIRD – virtual wind tunnel for Blender (v0.6.1)
+# BIRD – virtual wind tunnel for Blender (v0.6.2)
 
 Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
 the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
@@ -79,8 +79,8 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
 2. Sidebar (N) > **BIRD**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
-   For FluidX3D with Car calibration, set *Powertrain*: *Electric / closed front* (default) or *Combustion
-   engine* (adds 0.06 for the radiator airflow and rough underbody the model leaves out).
+   For FluidX3D with Car calibration, tick *Electric car* for an electric car. Unticked (combustion engine), 0.06
+   is added for the radiator airflow and rough underbody that imported models leave out (v0.6.2).
    Under *Real Length* the panel shows the model's measured length (along the flow), width (mirrors included) and
    height (v0.5.8). With *Real Length* 0 the measured length is used; enter the real length to scale the model.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
@@ -183,19 +183,19 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
 * **Real cars.** Six Sketchfab/game models, Fine, moving road, Car calibration (100 km/h for the first four,
   140 km/h for the Range Rovers; Cd was the same at both speeds on the ID.4):
 
-  | Model | Powertrain | Calibrated Cd | Published | Error |
+  | Model | Electric car | Calibrated Cd | Published | Error |
   |---|---|---|---|---|
-  | Porsche Taycan | Electric | 0.241 | 0.22 | +10% |
-  | Zeekr 7X 2025 (flat underbody) | Electric | 0.265 | 0.247 | +7% |
-  | VW ID.4 2021 (flat underbody) | Electric | 0.265 | 0.28 | −5% |
-  | Lexus ES 300h (flat underbody) | Combustion (+0.06) | 0.286 | 0.26 | +10% |
-  | Range Rover Velar First Edition 2018 | Combustion (+0.06) | 0.324 | 0.32 (best) – 0.36 (V6) | −5% |
-  | Range Rover L405 (model 10 % oversize; Real Length 5.0 m) | Combustion (+0.06) | 0.334 | 0.34 – 0.35 | −3% |
+  | Porsche Taycan | ✓ | 0.241 | 0.22 | +10% |
+  | Zeekr 7X 2025 (flat underbody) | ✓ | 0.265 | 0.247 | +7% |
+  | VW ID.4 2021 (flat underbody) | ✓ | 0.265 | 0.28 | −5% |
+  | Lexus ES 300h (flat underbody) | – (+0.06) | 0.286 | 0.26 | +10% |
+  | Range Rover Velar First Edition 2018 | – (+0.06) | 0.324 | 0.32 (best) – 0.36 (V6) | −5% |
+  | Range Rover L405 (model 10 % oversize; Real Length 5.0 m) | – (+0.06) | 0.334 | 0.34 – 0.35 | −3% |
 
   The electric cars match the DrivAer calibration with no overall bias (mean offset −0.008 ± 0.020). The three
-  combustion cars read low by 0.060 ± 0.023 without the Powertrain setting, because the models leave out the
-  radiator airflow and the rough real underbody (exhaust, suspension, tank). *Powertrain: Combustion engine* adds
-  0.06 (v0.6.1); then all six are within ±0.03. The Velar model's body was hollow at the front and rear (open wheel
+  combustion cars read low by 0.060 ± 0.023 without the correction, because the models leave out the
+  radiator airflow and the rough real underbody (exhaust, suspension, tank). Unless *Electric car* is ticked,
+  0.06 is added (v0.6.1/0.6.2); then all six are within ±0.03. The Velar model's body was hollow at the front and rear (open wheel
   arches into an empty inside) until the v0.6.0 enclosed fill. The ranking between close cars is not reliable.
 * **CPU preview**: scaled-down Reynolds number. Car-like shapes read 2–3× (or more) too high. Use it for pictures.
 

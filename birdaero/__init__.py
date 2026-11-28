@@ -46,9 +46,10 @@ if bpy is not None:
         ("Calibrated Cd",
          "The number to compare with published drag coefficients (e.g. Taycan 0.22). It is the raw Cd scaled "
          "by a reference CFD test (DrivAerML) at the same grid. Lower = less air resistance. Checked on 22 real "
-         "cars: about ±7% on average (electric ±5%), up to ±16%. Imported models have a closed front and a smooth "
-         "floor, so for a combustion car (Electric car unticked) 0.05 is added for the radiator airflow and the "
-         "rough real underbody. Differences between close variants (under ~5%) are below what BIRDaero can resolve."),
+         "cars: about ±5% on average, up to ±10%. Imported models have a closed front and a smooth floor, so for a "
+         "combustion car (Electric car unticked) the Combustion type's amount (+0.02 / +0.05 / +0.08) is added for "
+         "the radiator airflow and the rough real underbody. Differences between close variants (under ~5%) are "
+         "below what BIRDaero can resolve."),
         ("Calibrated drag · kW",
          "Air-resistance force on the model at the set air speed (in newtons), and the power needed only to "
          "push through the air at that speed. Both grow fast with speed (force with speed², power with speed³)."),
@@ -257,19 +258,34 @@ if bpy is not None:
             ('NONE', "None", "Show only the raw FluidX3D drag")], default='CAR')
         electric_car: BoolProperty(
             name="Electric car", default=False, update=lambda self, ctx: _redraw_views(),
-            description="Tick for an electric car. Unticked (combustion engine), 0.05 is added to the calibrated Cd "
-                        "for the radiator airflow and the rough real underbody (exhaust, suspension, tank) that "
-                        "imported models leave out. Measured on ten combustion cars: 0.05 ± 0.03 (about 0.01-0.03 for "
-                        "new cars with radiator shutters and covered floors such as Octavia, Kodiaq, Tiguan; 0.07-0.10 "
-                        "for Range Rover, BMW M4). Electric cars have little cooling airflow and a flat battery floor, "
-                        "so nothing is added")
+            description="Tick for an electric car: little cooling airflow and a flat battery floor, so nothing is "
+                        "added. Unticked (combustion engine), the Combustion type's amount is added to the calibrated "
+                        "Cd for the radiator airflow and the rough real underbody (exhaust, suspension, tank) that "
+                        "imported models leave out")
+        combustion_type: EnumProperty(
+            name="Combustion", default='STANDARD', update=lambda self, ctx: _redraw_views(),
+            description="What the real combustion car has that the imported model leaves out (measured on ten cars)",
+            items=[('EFFICIENT', "Efficient (+0.02)",
+                    "Radiator shutters and a covered underbody, often hybrids: Octavia, Octavia Combi, Kodiaq, "
+                    "Tiguan, Lexus ES 300h needed +0.023 ± 0.009"),
+                   ('STANDARD', "Standard (+0.05)",
+                    "Ordinary open grille and partly covered underbody: Formentor, K4 needed +0.06; the average of "
+                    "all ten combustion cars is +0.05"),
+                   ('SPORT', "Sport / off-road (+0.08)",
+                    "Large cooling intakes, performance or off-road underbody: BMW M4, Range Rover Velar and L405 "
+                    "needed +0.084 ± 0.018")])
         resolution: EnumProperty(name="Resolution", items=RES_ITEMS, default='LOW')
         forward_axis: EnumProperty(name="Nose Direction", items=AXIS_ITEMS, default='NEG_Y',
                                    description="Which way the front of the model faces; the air blows at it")
         speed: FloatProperty(name="Air Speed", default=140.0, min=1.0, max=1200.0, soft_max=400.0,
                              description="Air speed in km/h (the CPU preview caps it at 200)")
-        real_length: FloatProperty(name="Real Length", default=0.0, min=0.0, unit='LENGTH',
-                                   description="Real-world length of the model along the flow (0 = use its size in the scene)")
+        real_length: FloatProperty(name="Real Length", default=0.0, min=0.0, unit='LENGTH', precision=3,
+                                   update=lambda self, ctx: _real_length_edited(self, ctx),
+                                   description="Real-world length of the model along the flow. Filled in automatically "
+                                               "with the measured length when you select a model; type the real length "
+                                               "if the model is not to scale (remembered per model)")
+        length_case: StringProperty(options={'HIDDEN'})       # model whose length is in Real Length
+        length_overrides: StringProperty(options={'HIDDEN'})  # JSON: model name -> length typed by the user
         size: FloatProperty(name="Scale in Tunnel", default=0.35, min=0.08, max=0.6, subtype='FACTOR',
                             description="Model length as a fraction of the tunnel length (smaller = less wall effect, fewer cells on the model)")
         height: FloatProperty(name="Height", default=0.0, min=0.0, max=0.6, subtype='FACTOR',
@@ -407,6 +423,79 @@ if bpy is not None:
         dims = (float(ext[0]), float(ext[2]), float(ext[1]))  # length, width, height
         DIM_CACHE['key'], DIM_CACHE['dims'] = key, dims
         return dims
+
+    LEN_STATE = {'auto': False, 'pending': False}
+
+    def _length_key(context, st):
+        objs = _targets(context)
+        return ("%s|%s" % (_case_name(objs, context.scene), st.forward_axis)) if objs else ""
+
+    def _sync_length(context, st):
+        """Put the selected model's length into Real Length: the length typed earlier for this model, otherwise the
+        measured one. Runs when another model is selected and right before a run."""
+        key = _length_key(context, st)
+        if not key or key == st.length_case:
+            return
+        dims = _model_dims(context, st)
+        if not dims:
+            return
+        unit = context.scene.unit_settings.scale_length or 1.0
+        try:
+            typed = json.loads(st.length_overrides or "{}")
+        except ValueError:
+            typed = {}
+        value = typed.get(key.rsplit('|', 1)[0], dims[0] / unit)
+        LEN_STATE['auto'] = True
+        try:
+            st.real_length = value
+            st.length_case = key
+        finally:
+            LEN_STATE['auto'] = False
+
+    def _sync_length_soon():
+        if LEN_STATE['pending']:
+            return
+
+        def run():
+            LEN_STATE['pending'] = False
+            try:
+                ctx = bpy.context
+                if ctx.scene is not None and hasattr(ctx.scene, 'birdaero'):
+                    _sync_length(ctx, ctx.scene.birdaero)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+            return None
+        LEN_STATE['pending'] = True
+        bpy.app.timers.register(run, first_interval=0.05)
+
+    def _real_length_edited(st, context):
+        """Remember a length the user typed, per model; typing the measured length (or 0) forgets it."""
+        if LEN_STATE['auto']:
+            return
+        key = _length_key(context, st) or st.length_case
+        if not key:
+            return
+        name = key.rsplit('|', 1)[0]
+        try:
+            typed = json.loads(st.length_overrides or "{}")
+        except ValueError:
+            typed = {}
+        dims = _model_dims(context, st)
+        unit = context.scene.unit_settings.scale_length or 1.0
+        measured = dims[0] / unit if dims else 0.0
+        if st.real_length <= 0 or (measured and abs(st.real_length - measured) < 0.005 * measured):
+            typed.pop(name, None)
+        else:
+            typed[name] = round(st.real_length, 4)
+        LEN_STATE['auto'] = True
+        try:
+            st.length_overrides = json.dumps(typed)
+            st.length_case = key
+            if st.real_length <= 0 and measured:
+                st.real_length = measured
+        finally:
+            LEN_STATE['auto'] = False
 
     def _object_triangles(obj, depsgraph):
         ev = obj.evaluated_get(depsgraph)
@@ -835,14 +924,15 @@ if bpy is not None:
                 if area.type == 'VIEW_3D':
                     area.tag_redraw()
 
-    # mean of published - calibrated Cd on ten combustion cars (sd 0.03), v0.7.1; v0.6.3 had 0.08 from four cars
+    # published - calibrated Cd on ten combustion cars, by type (v0.7.1); v0.6.3 had one value, 0.08, from four cars
     COMBUSTION_DCD = 0.05
+    COMBUSTION_TYPES = {'EFFICIENT': 0.02, 'STANDARD': COMBUSTION_DCD, 'SPORT': 0.08}
     CAL_V = 4  # stored factors with this version already include the current CAR_SHAPE_SCALE
 
     def _extra_cd(st):
         """Cd that the closed, smooth model leaves out (combustion cars: radiator airflow, rough underbody)."""
         if st.engine == 'FLUIDX3D' and st.calibration == 'CAR' and not st.electric_car:
-            return COMBUSTION_DCD
+            return COMBUSTION_TYPES.get(st.combustion_type, COMBUSTION_DCD)
         return 0.0
 
     def _car_cal(cal, calv):
@@ -889,7 +979,7 @@ if bpy is not None:
         hist.append(dict(case=meta.get('case', '?'), engine=st.engine,
                          quality={'FLUIDX3D': st.quality, 'OPENFOAM': st.of_quality}.get(st.engine, st.resolution), cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
                          cd=round(st.cd, 4), se=round(st.se_cd, 4), cal=round(st.cal, 4), cl=round(st.cl, 4),
-                         dcd=round(_extra_cd(st), 3), calv=CAL_V,
+                         dcd=round(_extra_cd(st), 3), calv=CAL_V, ctype=('' if st.electric_car else st.combustion_type),
                          area=round(st.area, 3), drag=round(st.drag_n * (_calibrated_scale(st) if st.cal else 1.0), 1),
                          power=round(st.power_kw * (_calibrated_scale(st) if st.cal else 1.0), 2), status=fin,
                          time=time.strftime('%Y-%m-%d %H:%M')))
@@ -1767,6 +1857,7 @@ if bpy is not None:
         def execute(self, context):
             st = context.scene.birdaero
             objs = _targets(context)
+            _sync_length(context, st)  # the selection may have changed since the panel last drew
             dg = context.evaluated_depsgraph_get()
             parts = [t for t in (_object_triangles(o, dg) for o in objs) if len(t)]
             if not parts:
@@ -2147,9 +2238,30 @@ if bpy is not None:
             LAST.clear()
             st = context.scene.birdaero
             for p in st.bl_rna.properties:
-                if p.identifier != 'rna_type':
+                if p.identifier not in ('rna_type', 'length_overrides'):  # lengths typed per model are kept
                     st.property_unset(p.identifier)
             _tag_redraw()
+            return {'FINISHED'}
+
+    class BIRDAERO_OT_measure_length(bpy.types.Operator):
+        bl_idname = "birdaero.measure_length"
+        bl_label = "Use Measured Length"
+        bl_description = ("Put the selected model's measured length (along the flow) into Real Length and forget a "
+                          "length typed for this model")
+        bl_options = {'REGISTER', 'UNDO'}
+
+        @classmethod
+        def poll(cls, context):
+            return bool(_targets(context))
+
+        def execute(self, context):
+            st = context.scene.birdaero
+            dims = _model_dims(context, st)
+            if not dims:
+                return {'CANCELLED'}
+            st.length_case = ""
+            st.real_length = 0.0  # forgets the typed length and fills in the measured one
+            st.length_case = _length_key(context, st)
             return {'FINISHED'}
 
     # ------------------------------------------------------------------ panels
@@ -2180,20 +2292,21 @@ if bpy is not None:
             col = L.column(align=True)
             col.prop(st, "forward_axis")
             col.prop(st, "speed", text="Air Speed km/h")
-            col.prop(st, "real_length")
             dims = _model_dims(context, st)
+            if dims and st.length_case != _length_key(context, st):
+                _sync_length_soon()  # a new model is selected: fill in its length (drawing can't change settings)
+            row = col.row(align=True)
+            row.prop(st, "real_length")
+            row.operator("birdaero.measure_length", text="", icon='DRIVER_DISTANCE')
             if dims:
                 lm, wm, hm = dims
                 info = L.column(align=True)
                 info.scale_y = 0.8
-                info.label(text="Measured: L %.2f · W %.2f · H %.2f m" % (lm, wm, hm), icon='DRIVER_DISTANCE')
-                if st.real_length <= 0:
-                    info.label(text="Real Length 0: the measured %.2f m is used" % lm)
-                else:
-                    unit = context.scene.unit_settings.scale_length or 1.0
-                    f = st.real_length * unit / lm if lm > 0 else 1.0
-                    if abs(f - 1.0) > 0.005:
-                        info.label(text="Scaled \u00d7%.3f to the Real Length" % f, icon='INFO')
+                info.label(text="Measured: L %.2f · W %.2f · H %.2f m" % (lm, wm, hm))
+                unit = context.scene.unit_settings.scale_length or 1.0
+                f = st.real_length * unit / lm if lm > 0 and st.real_length > 0 else 1.0
+                if abs(f - 1.0) > 0.005:
+                    info.label(text="Scaled \u00d7%.3f to the Real Length" % f, icon='INFO')
                 info.label(text="(width includes mirrors)")
             L.separator()
             col = L.column(align=True)
@@ -2208,6 +2321,8 @@ if bpy is not None:
                 sub = col.column(align=True)
                 sub.active = st.calibration == 'CAR'
                 sub.prop(st, "electric_car")
+                if not st.electric_car:
+                    sub.prop(st, "combustion_type", text="")
             elif of:
                 col.prop(st, "of_quality")
                 col.prop(st, "ground")
@@ -2298,7 +2413,7 @@ if bpy is not None:
                 if _extra_cd(st):
                     sub = col.row()
                     sub.scale_y = 0.7
-                    sub.label(text="incl. +%.2f combustion engine" % _extra_cd(st))
+                    sub.label(text="incl. +%.2f combustion engine (%s)" % (_extra_cd(st), st.combustion_type.title()))
                 f = _calibrated_scale(st)
                 row("Calibrated drag", "%s · %s kW" % (_fmt_n(st.drag_n * f), _sig2(st.power_kw * f)))
                 col.separator()
@@ -2402,7 +2517,8 @@ if bpy is not None:
                 if h.get('engine') == 'OPENFOAM':
                     r.label(text="%.3f" % cd)
                 else:
-                    dcd = COMBUSTION_DCD if h.get('dcd', 0.0) > 0 else 0.0  # older runs stored the offset of their version
+                    dcd = (COMBUSTION_TYPES.get(h.get('ctype') or 'STANDARD', COMBUSTION_DCD)
+                           if h.get('dcd', 0.0) > 0 else 0.0)  # older runs stored the offset of their version
                     r.label(text=("%.3f (%.2f)" % (cd * _car_cal(cal, h.get('calv', 0)) + dcd, cd)) if cal else ("- (%.2f)" % cd))
             if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
                 L.label(text="OF = OpenFOAM: Cd needs no calibration")
@@ -2603,7 +2719,7 @@ if bpy is not None:
         _on_load_post(None)
         return None
 
-    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history,
+    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_measure_length,
                BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_history, BIRDAERO_PT_visuals)
 
     def register():

@@ -19,41 +19,43 @@ installed by the user in WSL2 (steps in the add-on README).
 
 ## Validation (FluidX3D engine, Fine quality)
 
-**Real cars** (game/Sketchfab models, moving road, Car calibration, v0.7.1; 140 km/h, the first four at 100 km/h –
+**Real cars** (game/Sketchfab models, moving road, Car calibration, v0.7.2; 140 km/h, the first four at 100 km/h –
 Cd was the same at both speeds), against the manufacturers' published values:
 
-| Model | Electric car | BIRDaero Cd | Published | Error |
+| Model | Electric car / Combustion type | BIRDaero Cd | Published | Error |
 |---|---|---|---|---|
 | Porsche Taycan | ✓ | 0.241 | 0.22 | +10 % |
 | Zeekr 7X 2025 | ✓ | 0.265 | 0.247 | +7 % |
 | VW ID.4 2021 | ✓ | 0.265 | 0.28 | −5 % |
-| Lexus ES 300h | – (+0.05) | 0.276 | 0.26 | +6 % |
-| Range Rover Velar First Edition 2018 | – (+0.05) | 0.314 | 0.32 (best) – 0.36 (V6) | −8 % |
-| Range Rover L405 | – (+0.05) | 0.324 | 0.34 – 0.35 | −6 % |
-| BMW M4 G82 Coupé 2021 | – (+0.05) | 0.285 | 0.34 | −16 % |
-| Cupra Formentor 2021 | – (+0.05) | 0.305 | 0.33 (review, not Cupra) | −8 % |
+| Lexus ES 300h | – Efficient (+0.02) | 0.246 | 0.26 | −5 % |
+| Range Rover Velar First Edition 2018 | – Sport (+0.08) | 0.344 | 0.32 (best) – 0.36 (V6) | +1 % |
+| Range Rover L405 | – Sport (+0.08) | 0.354 | 0.34 – 0.35 | +3 % |
+| BMW M4 G82 Coupé 2021 | – Sport (+0.08) | 0.315 | 0.34 | −7 % |
+| Cupra Formentor 2021 | – Standard (+0.05) | 0.305 | 0.33 (review, not Cupra) | −8 % |
 | Hyundai Kona Electric 2024 | ✓ | 0.270 | 0.27 | −0 % |
 | Hyundai Ioniq 9 2026 | ✓ | 0.269 | 0.269 (0.259 camera mirrors) | −0 % |
 | Hyundai Ioniq 6 2025 | ✓ | 0.226 | 0.21 | +7 % |
-| Hyundai Ioniq 5 N 2025 | ✓ | 0.267 | not published (Ioniq 5: 0.288) | |
-| Škoda Octavia 2024 | – (+0.05) | 0.276 | 0.24 (from) | +15 % |
+| Hyundai Ioniq 5 N 2025 | ✓ | 0.267 | not published (Ioniq 5: 0.288) |  |
+| Škoda Octavia 2024 | – Efficient (+0.02) | 0.246 | 0.24 (from) | +3 % |
 | Škoda Elroq 2025 | ✓ | 0.275 | 0.26 (0.261–0.281) | +6 % |
-| Škoda Octavia Combi 2024 | – (+0.05) | 0.283 | 0.26 (from) | +9 % |
+| Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.253 | 0.26 (from) | −3 % |
 | Polestar 4 2026 | ✓ | 0.254 | 0.269 | −6 % |
-| Škoda Kodiaq 2024 | – (+0.05) | 0.305 | 0.282 (0.281–0.309) | +8 % |
+| Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.275 | 0.282 (0.281–0.309) | −3 % |
 | Škoda Peaq 2026 | ✓ | 0.254 | 0.249 | +2 % |
 | Polestar 3 2027 | ✓ | 0.282 | 0.29 | −3 % |
 | Polestar 2 2020 | ✓ | 0.255 | 0.278 | −8 % |
-| VW Tiguan 2025 | – (+0.05) | 0.316 | 0.28 | +13 % |
-| Kia K4 Hatchback 2025 | – (+0.05) | 0.305 | 0.30 (GT-Line 0.31) | +2 % |
+| VW Tiguan 2025 | – Efficient (+0.02) | 0.286 | 0.28 | +2 % |
+| Kia K4 Hatchback 2025 | – Standard (+0.05) | 0.305 | 0.30 (GT-Line 0.31) | +2 % |
 | Kia EV5 2026 | ✓ | 0.261 | 0.29 | −10 % |
 
-22 cars with a published value: average error 7 % (electric cars 5 %), worst 16 % (BMW M4). Game models have a closed
-front and a smooth floor: right for an electric car, but a combustion car also has radiator airflow and an exhaust,
-suspension and tank under the floor. The ten combustion cars read low by 0.05 ± 0.03 (0.01–0.03 for new cars with
-radiator shutters and covered floors such as Octavia, Kodiaq and Tiguan; 0.07–0.10 for the Range Rovers and the
-BMW M4), so 0.05 is added unless *Electric car* is ticked. The twelve electric cars confirmed the DrivAerML
-calibration on its own (1.004× ± 0.07), so v0.7.1 drops the 0.95 scaling of v0.6.3.
+22 cars with a published value: average error 4.5 % (electric cars 5.3 %, combustion cars 3.5 %), worst 10 %. Game
+models have a closed front and a smooth floor: right for an electric car, but a combustion car also has radiator
+airflow and an exhaust, suspension and tank under the floor. The ten combustion cars read low by 0.02 to 0.10, depending
+on the car, so the add-on asks for the *Combustion* type: **Efficient** +0.02 (radiator shutters, covered underbody:
+Octavia, Kodiaq, Tiguan, Lexus ES; measured 0.023 ± 0.009), **Standard** +0.05 (Formentor, K4; the average of all ten)
+and **Sport / off-road** +0.08 (BMW M4, Range Rovers; 0.084 ± 0.018). The groups were chosen on these same cars, so
+expect somewhat larger errors on new ones. The twelve electric cars confirmed the DrivAerML calibration on its own
+(1.004× ± 0.07), so v0.7.1 dropped the 0.95 scaling of v0.6.3.
 
 **Reference shapes with exactly known drag** (high-fidelity CFD of the same geometry, so the model's missing details
 play no part), November 2026:
@@ -66,8 +68,8 @@ play no part), November 2026:
   factor is 0.596 ± 0.017; on a fixed floor like DrivAerML 0.535. The moving road lowers BIRDaero's raw drag by ~8 %;
   with the same floor, the SUV and the sedans agree within the scatter, so no separate body-style setting is needed.
 * **DrivAerNet++** (8,121 designs): fastbacks with a detailed underbody average Cd 0.273, with a smooth underbody
-  0.242–0.246. A rough underbody is worth about +0.03, so the combustion correction splits into about 0.03 for the
-  underbody and 0.05 for the radiator airflow.
+  0.242–0.246. A rough underbody is worth about +0.03; the rest of the combustion correction is radiator airflow, which is
+  small with radiator shutters (Efficient) and large on sport and off-road cars.
 
 **Comparing variants:** BIRDaero ranks clearly different shapes correctly, but the calibrated difference between two
 variants is only about half the real one (the raw-Cd difference is the better estimate), and differences under ~5 %

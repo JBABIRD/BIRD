@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.7.1)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.7.2)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -82,10 +82,14 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
 2. Sidebar (N) > **BIRDaero**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
-   For FluidX3D with Car calibration, tick *Electric car* for an electric car. Unticked (combustion engine), 0.05
-   is added for the radiator airflow and rough underbody that imported models leave out (v0.7.1; 0.08 before).
-   Under *Real Length* the panel shows the model's measured length (along the flow), width (mirrors included) and
-   height (v0.5.8). With *Real Length* 0 the measured length is used; enter the real length to scale the model.
+   For FluidX3D with Car calibration, tick *Electric car* for an electric car. Unticked, choose the *Combustion*
+   type; its amount is added for the radiator airflow and rough underbody that imported models leave out (v0.7.2):
+   *Efficient* +0.02 (radiator shutters, covered underbody, often hybrids), *Standard* +0.05, *Sport / off-road*
+   +0.08 (large cooling intakes, performance or off-road underbody).
+   *Real Length* fills in automatically with the selected model's measured length along the flow (v0.7.2); below it
+   the panel shows the measured length, width (mirrors included) and height. If the model is not to scale, type the
+   real length: it is remembered for that model (by its collection) and used again whenever you select it. The ruler
+   button next to the field puts the measured length back.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
 4. Results go into a **BIRDaero (model name)** collection, one per tested model, so several cars can sit in one
    scene. The *Compare Runs* panel lists every finished run (model, quality, calibrated and raw Cd):
@@ -184,44 +188,45 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
   bias depends on the body type: the Ahmed body needs a much stronger correction than a car, so choose the matching
   profile. Lift and pressure colours are not calibrated. Neither FP16C storage nor a lower lattice speed (0.05) changed
   the raw results: the bias comes from the grid resolution and the missing wall model.
-* **Real cars (v0.7.1).** 23 Sketchfab/game models, Fine (162–180 cells long on the 8 GB GPU), moving road, Car
+* **Real cars (v0.7.2).** 23 Sketchfab/game models, Fine (162–180 cells long on the 8 GB GPU), moving road, Car
   calibration, 140 km/h (the first four at 100 km/h; Cd was the same at both speeds on the ID.4):
 
-  | Model | Electric car | Raw Cd | Calibrated Cd | Published | Error |
+  | Model | Electric car / Combustion type | Raw Cd | Calibrated Cd | Published | Error |
   |---|---|---|---|---|---|
   | Porsche Taycan | ✓ | 0.449 | 0.241 | 0.22 | +10 % |
   | Zeekr 7X 2025 | ✓ | 0.496 | 0.265 | 0.247 | +7 % |
   | VW ID.4 2021 | ✓ | 0.499 | 0.265 | 0.28 | −5 % |
-  | Lexus ES 300h | – (+0.05) | 0.422 | 0.276 | 0.26 | +6 % |
-  | Range Rover Velar First Edition 2018 | – (+0.05) | 0.494 | 0.314 | 0.32 (best) – 0.36 (V6) | −8 % |
-  | Range Rover L405 | – (+0.05) | 0.513 | 0.324 | 0.34 – 0.35 | −6 % |
-  | BMW M4 G82 Coupé 2021 | – (+0.05) | 0.439 | 0.285 | 0.34 | −16 % |
-  | Cupra Formentor 2021 | – (+0.05) | 0.477 | 0.305 | 0.33 (review, not Cupra) | −8 % |
+  | Lexus ES 300h | – Efficient (+0.02) | 0.422 | 0.246 | 0.26 | −5 % |
+  | Range Rover Velar First Edition 2018 | – Sport (+0.08) | 0.494 | 0.344 | 0.32 (best) – 0.36 (V6) | +1 % |
+  | Range Rover L405 | – Sport (+0.08) | 0.513 | 0.354 | 0.34 – 0.35 | +3 % |
+  | BMW M4 G82 Coupé 2021 | – Sport (+0.08) | 0.439 | 0.315 | 0.34 | −7 % |
+  | Cupra Formentor 2021 | – Standard (+0.05) | 0.477 | 0.305 | 0.33 (review, not Cupra) | −8 % |
   | Hyundai Kona Electric 2024 | ✓ | 0.508 | 0.270 | 0.27 | −0 % |
   | Hyundai Ioniq 9 2026 | ✓ | 0.503 | 0.269 | 0.269 (0.259 camera mirrors) | −0 % |
   | Hyundai Ioniq 6 2025 | ✓ | 0.420 | 0.226 | 0.21 | +7 % |
   | Hyundai Ioniq 5 N 2025 | ✓ | 0.501 | 0.267 | not published (Ioniq 5: 0.288) |  |
-  | Škoda Octavia 2024 | – (+0.05) | 0.421 | 0.276 | 0.24 (from) | +15 % |
+  | Škoda Octavia 2024 | – Efficient (+0.02) | 0.421 | 0.246 | 0.24 (from) | +3 % |
   | Škoda Elroq 2025 | ✓ | 0.517 | 0.275 | 0.26 (0.261–0.281) | +6 % |
-  | Škoda Octavia Combi 2024 | – (+0.05) | 0.434 | 0.283 | 0.26 (from) | +9 % |
+  | Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.434 | 0.253 | 0.26 (from) | −3 % |
   | Polestar 4 2026 | ✓ | 0.473 | 0.254 | 0.269 | −6 % |
-  | Škoda Kodiaq 2024 | – (+0.05) | 0.477 | 0.305 | 0.282 (0.281–0.309) | +8 % |
+  | Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.477 | 0.275 | 0.282 (0.281–0.309) | −3 % |
   | Škoda Peaq 2026 | ✓ | 0.474 | 0.254 | 0.249 | +2 % |
   | Polestar 3 2027 | ✓ | 0.527 | 0.282 | 0.29 | −3 % |
   | Polestar 2 2020 | ✓ | 0.475 | 0.255 | 0.278 | −8 % |
-  | VW Tiguan 2025 | – (+0.05) | 0.499 | 0.316 | 0.28 | +13 % |
-  | Kia K4 Hatchback 2025 | – (+0.05) | 0.477 | 0.305 | 0.30 (GT-Line 0.31) | +2 % |
+  | VW Tiguan 2025 | – Efficient (+0.02) | 0.499 | 0.286 | 0.28 | +2 % |
+  | Kia K4 Hatchback 2025 | – Standard (+0.05) | 0.477 | 0.305 | 0.30 (GT-Line 0.31) | +2 % |
   | Kia EV5 2026 | ✓ | 0.491 | 0.261 | 0.29 | −10 % |
 
-  22 cars with a published value: average error 7 % (electric 5 %, combustion 9 %), worst 16 % (BMW M4); leaving each
-  car out of the fit in turn gives 7.4 %. Before v0.7.1 (×0.95, +0.08) the same 22 cars averaged 8.5 %, worst 23 %.
-  * **Electric cars** (12): published / calibrated = 1.004 ± 0.07 of DrivAerML run 1's factor, so the 0.95 scaling
-    of v0.6.3 (fitted on three electric cars and five DrivAerML variants) was dropped.
-  * **Combustion cars** (10) read low by 0.049 ± 0.031 without the correction, because the models leave out the
-    radiator airflow and the rough real underbody (DrivAerNet++: detailed vs smooth fastbacks 0.273 vs 0.244). The
-    gap depends on the car: 0.01–0.03 for new cars with radiator shutters and covered floors (Octavia, Octavia
-    Combi, Kodiaq, Tiguan, Lexus), 0.07–0.10 for the Range Rovers, the BMW M4 and the Formentor. 0.05 is added
-    unless *Electric car* is ticked (0.08 in v0.6.3–v0.7.0, from four cars).
+  22 cars with a published value: average error 4.5 % (electric 5.3 %, combustion 3.5 %), worst 10 %. v0.7.1 with
+  one combustion value (+0.05): 7.0 %, worst 16 %; v0.6.3–v0.7.0 (×0.95, +0.08): 8.5 %, worst 23 %.
+  * **Electric cars** (12): published / calibrated = 1.004 ± 0.07 of DrivAerML run 1's factor, so v0.7.1 dropped the
+    0.95 scaling of v0.6.3 (fitted on three electric cars and five DrivAerML variants).
+  * **Combustion cars** (10) read low without a correction, because the models leave out the radiator airflow and
+    the rough real underbody (DrivAerNet++: detailed vs smooth fastbacks 0.273 vs 0.244). The gap depends on the car:
+    0.023 ± 0.009 for Octavia, Octavia Combi, Kodiaq, Tiguan and Lexus ES (radiator shutters, covered floors; the
+    Lexus is a hybrid), 0.06 for the Formentor and K4, 0.084 ± 0.018 for the BMW M4 and the Range Rovers. Hence the
+    three *Combustion* types (+0.02 / +0.05 / +0.08). The types were assigned to these same cars, so this is an
+    in-sample result; expect larger errors on new cars.
   * Published figures are the makers' best case (smallest wheels, closed shutters); some models have bigger wheels
     or other mirrors than that version. The Formentor's 0.33 comes from a review, not from Cupra; the Ioniq 5 N has
     no published figure and is not in the averages.

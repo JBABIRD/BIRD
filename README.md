@@ -19,30 +19,49 @@ installed by the user in WSL2 (steps in the add-on README).
 
 ## Validation (FluidX3D engine, Fine quality)
 
-**Real cars** (game/Sketchfab models, moving road, Car calibration; 100 km/h for the first four, 140 km/h for the
-rest – Cd was the same at both speeds), against the manufacturers' published values:
+**Real cars** (game/Sketchfab models, moving road, Car calibration, v0.7.1; 140 km/h, the first four at 100 km/h –
+Cd was the same at both speeds), against the manufacturers' published values:
 
 | Model | Electric car | BIRDaero Cd | Published | Error |
 |---|---|---|---|---|
-| Porsche Taycan | ✓ | 0.229 | 0.22 | +4 % |
-| Zeekr 7X 2025 | ✓ | 0.252 | 0.247 | +2 % |
-| VW ID.4 2021 | ✓ | 0.252 | 0.28 | −10 % |
-| Lexus ES 300h | – (+0.08) | 0.295 | 0.26 | +13 % |
-| Range Rover Velar First Edition 2018 | – (+0.08) | 0.331 | 0.32 (best) – 0.36 (V6) | −3 % |
-| Range Rover L405 | – (+0.08) | 0.340 | 0.34 – 0.35 | −1 % |
-| BMW M4 G82 Coupé 2021 | – (+0.08) | 0.304 | 0.34 | −11 % |
+| Porsche Taycan | ✓ | 0.241 | 0.22 | +10 % |
+| Zeekr 7X 2025 | ✓ | 0.265 | 0.247 | +7 % |
+| VW ID.4 2021 | ✓ | 0.265 | 0.28 | −5 % |
+| Lexus ES 300h | – (+0.05) | 0.276 | 0.26 | +6 % |
+| Range Rover Velar First Edition 2018 | – (+0.05) | 0.314 | 0.32 (best) – 0.36 (V6) | −8 % |
+| Range Rover L405 | – (+0.05) | 0.324 | 0.34 – 0.35 | −6 % |
+| BMW M4 G82 Coupé 2021 | – (+0.05) | 0.285 | 0.34 | −16 % |
+| Cupra Formentor 2021 | – (+0.05) | 0.305 | 0.33 (review, not Cupra) | −8 % |
+| Hyundai Kona Electric 2024 | ✓ | 0.270 | 0.27 | −0 % |
+| Hyundai Ioniq 9 2026 | ✓ | 0.269 | 0.269 (0.259 camera mirrors) | −0 % |
+| Hyundai Ioniq 6 2025 | ✓ | 0.226 | 0.21 | +7 % |
+| Hyundai Ioniq 5 N 2025 | ✓ | 0.267 | not published (Ioniq 5: 0.288) | |
+| Škoda Octavia 2024 | – (+0.05) | 0.276 | 0.24 (from) | +15 % |
+| Škoda Elroq 2025 | ✓ | 0.275 | 0.26 (0.261–0.281) | +6 % |
+| Škoda Octavia Combi 2024 | – (+0.05) | 0.283 | 0.26 (from) | +9 % |
+| Polestar 4 2026 | ✓ | 0.254 | 0.269 | −6 % |
+| Škoda Kodiaq 2024 | – (+0.05) | 0.305 | 0.282 (0.281–0.309) | +8 % |
+| Škoda Peaq 2026 | ✓ | 0.254 | 0.249 | +2 % |
+| Polestar 3 2027 | ✓ | 0.282 | 0.29 | −3 % |
+| Polestar 2 2020 | ✓ | 0.255 | 0.278 | −8 % |
+| VW Tiguan 2025 | – (+0.05) | 0.316 | 0.28 | +13 % |
+| Kia K4 Hatchback 2025 | – (+0.05) | 0.305 | 0.30 (GT-Line 0.31) | +2 % |
+| Kia EV5 2026 | ✓ | 0.261 | 0.29 | −10 % |
 
-Average error 6 %, worst 13 %. Game models have a closed front and a smooth floor: right for an electric car, but a
-combustion car also has radiator airflow and an exhaust, suspension and tank under the floor. The four combustion
-cars read low by 0.084 ± 0.029, so 0.08 is added unless *Electric car* is ticked.
+22 cars with a published value: average error 7 % (electric cars 5 %), worst 16 % (BMW M4). Game models have a closed
+front and a smooth floor: right for an electric car, but a combustion car also has radiator airflow and an exhaust,
+suspension and tank under the floor. The ten combustion cars read low by 0.05 ± 0.03 (0.01–0.03 for new cars with
+radiator shutters and covered floors such as Octavia, Kodiaq and Tiguan; 0.07–0.10 for the Range Rovers and the
+BMW M4), so 0.05 is added unless *Electric car* is ticked. The twelve electric cars confirmed the DrivAerML
+calibration on its own (1.004× ± 0.07), so v0.7.1 drops the 0.95 scaling of v0.6.3.
 
 **Reference shapes with exactly known drag** (high-fidelity CFD of the same geometry, so the model's missing details
 play no part), November 2026:
 
 * **DrivAerML** (notchback sedan, hybrid RANS-LES, 140 km/h, fixed floor): five variants spanning the dataset's whole
   drag range (Cd 0.237–0.340). Calibration factor 0.507 ± 0.039; the factor rises with drag (0.449 for the lowest,
-  0.548 for the highest). The original calibration used only run 1, one of the draggiest variants (0.537), so v0.6.3
-  lowers the Car calibration by 5 %.
+  0.548 for the highest). v0.6.3 therefore lowered the Car calibration by 5 %; with 22 real cars, v0.7.1 went back to
+  run 1's factor (0.537 at Fine).
 * **SHIFT-SUV** (Luminary, AeroSUV estate at quarter scale, DES, 50 m/s): three variants. On BIRDaero's moving road the
   factor is 0.596 ± 0.017; on a fixed floor like DrivAerML 0.535. The moving road lowers BIRDaero's raw drag by ~8 %;
   with the same floor, the SUV and the sedans agree within the scatter, so no separate body-style setting is needed.
@@ -60,7 +79,7 @@ variants is only about half the real one (the raw-Cd difference is the better es
 (calibrated Cd, drag force and power, lift, Reynolds number). The model shows the *BIRDaero Pressure* material, and
 the color bar in the bottom right of the 3D view gives the Cp value of each colour and the pressure in pascals.
 
-![Blender with the Slipstream sidebar, the pressure colours on a VW ID.4 and the color bar](docs/images/ui_pressure_colorbar.jpg)
+![Blender with the BIRDaero sidebar, the pressure colours on a VW ID.4 and the color bar](docs/images/ui_pressure_colorbar.jpg)
 
 **Streamlines and surface pressure** on the VW ID.4 (FluidX3D, Fine). Streamlines are coloured by speed, the body by
 pressure: the air piles up at the front (red) and speeds up over the edges of the bonnet and roof (blue, suction).

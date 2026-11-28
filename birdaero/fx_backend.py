@@ -50,11 +50,11 @@ QUALITY = {
 DRIVAER_CDA = 0.6747
 AHMED_CD = 0.292
 # reference / simulated drag, keyed by the grid cells along the model in each calibration run
-CAR_SHAPE_SCALE = 0.95
+CAR_SHAPE_SCALE = 1.0
 CALIBRATIONS = {
-    # DrivAerML run 1 at each grid, scaled by CAR_SHAPE_SCALE: five DrivAerML variants spanning the dataset's drag
-    # range (runs 289, 168, 146, 1, 115; Cd 0.237-0.340) averaged a factor of 0.507 +/- 0.039 at Fine, 0.944x run
-    # 1's, and the electric real-car checks agreed (0.966x); 0.95 (v0.6.3).
+    # DrivAerML run 1 at each grid, scaled by CAR_SHAPE_SCALE. v0.6.3 used 0.95 (five DrivAerML variants averaged
+    # 0.944x run 1's factor; three electric cars 0.966x). v0.7.1: 12 electric real cars (Taycan, Zeekr 7X, ID.4,
+    # Kona, Ioniq 9, Ioniq 6, Elroq, Peaq, Polestar 2/3/4, EV5) need 1.004x +/- 0.07 of run 1's factor -> 1.0.
     'CAR': {87: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.246, 138: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.289,
             174: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.257},
     'BLUFF': {91: AHMED_CD / 0.834, 144: AHMED_CD / 0.768, 182: AHMED_CD / 0.735},

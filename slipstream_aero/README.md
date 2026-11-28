@@ -1,4 +1,4 @@
-# BIRD – virtual wind tunnel for Blender (v0.6.2)
+# BIRD – virtual wind tunnel for Blender (v0.6.3)
 
 Formerly "Slipstream Aero": the add-on is called **BIRD** from v0.5.5. Internal names (operators, scene settings,
 the `Slipstream …` result objects and the `%LOCALAPPDATA%\SlipstreamAero` data folder) are unchanged, so scenes and
@@ -79,8 +79,8 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 1. Select the mesh(es) to test, or the empty at the top of an imported model (e.g. Sketchfab/FBX): every visible
    mesh below a selected object is included. Triangle soups, interiors and overlapping parts are fine.
 2. Sidebar (N) > **BIRD**. Set the engine, *Nose Direction* (default −Y), air speed (default 140 km/h) and quality.
-   For FluidX3D with Car calibration, tick *Electric car* for an electric car. Unticked (combustion engine), 0.06
-   is added for the radiator airflow and rough underbody that imported models leave out (v0.6.2).
+   For FluidX3D with Car calibration, tick *Electric car* for an electric car. Unticked (combustion engine), 0.08
+   is added for the radiator airflow and rough underbody that imported models leave out (v0.6.3).
    Under *Real Length* the panel shows the model's measured length (along the flow), width (mirrors included) and
    height (v0.5.8). With *Real Length* 0 the measured length is used; enter the real length to scale the model.
 3. **Run**. Everything runs in the background. **Stop** ends early and still keeps the results so far.
@@ -175,28 +175,37 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
   | Standard | 1.289 | 0.523 | 0.768 | 0.380 | 0.480 | 0.251 |
   | Fine | 1.257 | 0.537 | 0.735 | 0.397 | 0.442 | **0.237 (+8%)** |
 
-  The factor is interpolated for the actual cells along the model in each run.
+  The factor is interpolated for the actual cells along the model in each run. Since v0.6.3 the Car factors are
+  multiplied by 0.95 (Fine: 0.510), the average of five DrivAerML variants instead of run 1 alone (see Real cars).
   Use Standard or Fine for numbers. Preview is too coarse for small gaps and details, so it's for pictures only. The
   bias depends on the body type: the Ahmed body needs a much stronger correction than a car, so choose the matching
   profile. Lift and pressure colours are not calibrated. Neither FP16C storage nor a lower lattice speed (0.05) changed
   the raw results: the bias comes from the grid resolution and the missing wall model.
-* **Real cars.** Six Sketchfab/game models, Fine, moving road, Car calibration (100 km/h for the first four,
-  140 km/h for the Range Rovers; Cd was the same at both speeds on the ID.4):
+* **Real cars.** Seven Sketchfab/game models, Fine, moving road, Car calibration (100 km/h for the first four,
+  140 km/h for the rest; Cd was the same at both speeds on the ID.4):
 
   | Model | Electric car | Calibrated Cd | Published | Error |
   |---|---|---|---|---|
-  | Porsche Taycan | ✓ | 0.241 | 0.22 | +10% |
-  | Zeekr 7X 2025 (flat underbody) | ✓ | 0.265 | 0.247 | +7% |
-  | VW ID.4 2021 (flat underbody) | ✓ | 0.265 | 0.28 | −5% |
-  | Lexus ES 300h (flat underbody) | – (+0.06) | 0.286 | 0.26 | +10% |
-  | Range Rover Velar First Edition 2018 | – (+0.06) | 0.324 | 0.32 (best) – 0.36 (V6) | −5% |
-  | Range Rover L405 (model 10 % oversize; Real Length 5.0 m) | – (+0.06) | 0.334 | 0.34 – 0.35 | −3% |
+  | Porsche Taycan | ✓ | 0.229 | 0.22 | +4% |
+  | Zeekr 7X 2025 (flat underbody) | ✓ | 0.252 | 0.247 | +2% |
+  | VW ID.4 2021 (flat underbody) | ✓ | 0.252 | 0.28 | −10% |
+  | Lexus ES 300h (flat underbody) | – (+0.08) | 0.295 | 0.26 | +13% |
+  | Range Rover Velar First Edition 2018 | – (+0.08) | 0.331 | 0.32 (best) – 0.36 (V6) | −3% |
+  | Range Rover L405 (model 10 % oversize; Real Length 5.0 m) | – (+0.08) | 0.340 | 0.34 – 0.35 | −1% |
+  | BMW M4 G82 Coupé 2021 | – (+0.08) | 0.304 | 0.34 | −11% |
 
-  The electric cars match the DrivAer calibration with no overall bias (mean offset −0.008 ± 0.020). The three
-  combustion cars read low by 0.060 ± 0.023 without the correction, because the models leave out the
-  radiator airflow and the rough real underbody (exhaust, suspension, tank). Unless *Electric car* is ticked,
-  0.06 is added (v0.6.1/0.6.2); then all six are within ±0.03. The Velar model's body was hollow at the front and rear (open wheel
-  arches into an empty inside) until the v0.6.0 enclosed fill. The ranking between close cars is not reliable.
+  Average error 6 %, worst 13 %. The electric cars match the Car calibration (mean offset +0.005 ± 0.020). The four
+  combustion cars read low by 0.084 ± 0.029 without the correction, because the models leave out the radiator
+  airflow (~0.05) and the rough real underbody (~0.03, from DrivAerNet++: detailed vs smooth fastbacks 0.273 vs
+  0.244). Unless *Electric car* is ticked, 0.08 is added (v0.6.3). The Velar model's body was hollow at the front
+  and rear (open wheel arches into an empty inside) until the v0.6.0 enclosed fill.
+* **Reference shapes (v0.6.3 check).** Five DrivAerML variants across the dataset's drag range (Cd 0.237–0.340,
+  fixed floor, 140 km/h, Fine 180 cells): factor 0.507 ± 0.039, rising with drag (0.449 … 0.548); run 1, used for
+  the original calibration, is one of the draggiest (0.537), so the Car calibration was lowered by 5 % (factor
+  ×0.95). Three SHIFT-SUV estate variants (quarter scale, 50 m/s): 0.596 ± 0.017 on the moving road, 0.535 on a fixed
+  floor: the moving road lowers raw drag by ~8 %, and with the same floor SUV and sedan agree within the scatter.
+  Calibrated differences between close variants are about half the real ones (a raw-Cd difference maps about 1:1,
+  slope 0.97 ± 0.21), and differences under ~5 % are not resolved. The ranking between close cars is not reliable.
 * **CPU preview**: scaled-down Reynolds number. Car-like shapes read 2–3× (or more) too high. Use it for pictures.
 
 ## Licences

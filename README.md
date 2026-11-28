@@ -17,25 +17,42 @@ tunnel, and grew into an add-on with three engines:
 Neither FluidX3D nor OpenFOAM is included: the add-on downloads and builds FluidX3D on first use, and OpenFOAM is
 installed by the user in WSL2 (steps in the add-on README).
 
-## Validation (FluidX3D engine, Fine quality, moving road)
+## Validation (FluidX3D engine, Fine quality)
 
-Calibrated drag coefficients of six game/Sketchfab car models against the manufacturers' published values
-(100 km/h for the first four, 140 km/h for the Range Rovers; the Cd is the same at both speeds):
+**Real cars** (game/Sketchfab models, moving road, Car calibration; 100 km/h for the first four, 140 km/h for the
+rest – Cd was the same at both speeds), against the manufacturers' published values:
 
 | Model | Electric car | BIRD Cd | Published | Error |
 |---|---|---|---|---|
-| Porsche Taycan | ✓ | 0.241 | 0.22 | +10 % |
-| Zeekr 7X 2025 | ✓ | 0.265 | 0.247 | +7 % |
-| VW ID.4 2021 | ✓ | 0.265 | 0.28 | −5 % |
-| Lexus ES 300h | – (+0.06) | 0.286 | 0.26 | +10 % |
-| Range Rover Velar First Edition 2018 | – (+0.06) | 0.324 | 0.32 (best) – 0.36 (V6) | −5 % |
-| Range Rover L405 | – (+0.06) | 0.334 | 0.34 – 0.35 | −3 % |
+| Porsche Taycan | ✓ | 0.229 | 0.22 | +4 % |
+| Zeekr 7X 2025 | ✓ | 0.252 | 0.247 | +2 % |
+| VW ID.4 2021 | ✓ | 0.252 | 0.28 | −10 % |
+| Lexus ES 300h | – (+0.08) | 0.295 | 0.26 | +13 % |
+| Range Rover Velar First Edition 2018 | – (+0.08) | 0.331 | 0.32 (best) – 0.36 (V6) | −3 % |
+| Range Rover L405 | – (+0.08) | 0.340 | 0.34 – 0.35 | −1 % |
+| BMW M4 G82 Coupé 2021 | – (+0.08) | 0.304 | 0.34 | −11 % |
 
-The car calibration (DrivAerML, factor 0.537) matches the electric cars with no overall bias (mean offset −0.008,
-scatter ±0.020). Game models have a closed front and a smooth floor: right for an electric car, but a combustion
-car also has radiator airflow and an exhaust, suspension and tank under the floor. Without that, the three
-combustion cars all read low, by 0.060 ± 0.023 on average, so 0.06 is added unless *Electric car* is ticked. With it, all six cars land within ±0.03 (±10 %). Comparing variants of the same model is still the most
-reliable use.
+Average error 6 %, worst 13 %. Game models have a closed front and a smooth floor: right for an electric car, but a
+combustion car also has radiator airflow and an exhaust, suspension and tank under the floor. The four combustion
+cars read low by 0.084 ± 0.029, so 0.08 is added unless *Electric car* is ticked.
+
+**Reference shapes with exactly known drag** (high-fidelity CFD of the same geometry, so the model's missing details
+play no part), November 2026:
+
+* **DrivAerML** (notchback sedan, hybrid RANS-LES, 140 km/h, fixed floor): five variants spanning the dataset's whole
+  drag range (Cd 0.237–0.340). Calibration factor 0.507 ± 0.039; the factor rises with drag (0.449 for the lowest,
+  0.548 for the highest). The original calibration used only run 1, one of the draggiest variants (0.537), so v0.6.3
+  lowers the Car calibration by 5 %.
+* **SHIFT-SUV** (Luminary, AeroSUV estate at quarter scale, DES, 50 m/s): three variants. On BIRD's moving road the
+  factor is 0.596 ± 0.017; on a fixed floor like DrivAerML 0.535. The moving road lowers BIRD's raw drag by ~8 %;
+  with the same floor, the SUV and the sedans agree within the scatter, so no separate body-style setting is needed.
+* **DrivAerNet++** (8,121 designs): fastbacks with a detailed underbody average Cd 0.273, with a smooth underbody
+  0.242–0.246. A rough underbody is worth about +0.03, so the combustion correction splits into about 0.03 for the
+  underbody and 0.05 for the radiator airflow.
+
+**Comparing variants:** BIRD ranks clearly different shapes correctly, but the calibrated difference between two
+variants is only about half the real one (the raw-Cd difference is the better estimate), and differences under ~5 %
+(the SHIFT-SUV variants) are below what it can resolve.
 
 ## Screenshots
 

@@ -50,8 +50,13 @@ QUALITY = {
 DRIVAER_CDA = 0.6747
 AHMED_CD = 0.292
 # reference / simulated drag, keyed by the grid cells along the model in each calibration run
+CAR_SHAPE_SCALE = 0.95
 CALIBRATIONS = {
-    'CAR': {87: DRIVAER_CDA / 1.246, 138: DRIVAER_CDA / 1.289, 174: DRIVAER_CDA / 1.257},
+    # DrivAerML run 1 at each grid, scaled by CAR_SHAPE_SCALE: five DrivAerML variants spanning the dataset's drag
+    # range (runs 289, 168, 146, 1, 115; Cd 0.237-0.340) averaged a factor of 0.507 +/- 0.039 at Fine, 0.944x run
+    # 1's, and the electric real-car checks agreed (0.966x); 0.95 (v0.6.3).
+    'CAR': {87: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.246, 138: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.289,
+            174: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.257},
     'BLUFF': {91: AHMED_CD / 0.834, 144: AHMED_CD / 0.768, 182: AHMED_CD / 0.735},
 }
 

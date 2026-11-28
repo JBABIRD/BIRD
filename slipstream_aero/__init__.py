@@ -45,8 +45,9 @@ if bpy is not None:
         ("Calibrated Cd",
          "The number to compare with published drag coefficients (e.g. Taycan 0.22). It is the raw Cd scaled "
          "by a reference wind-tunnel test at the same grid. Lower = less air resistance. Checked on six real "
-         "cars: within about ±0.03. Imported models have a closed front and a smooth floor, so for a combustion "
-         "car (Electric car unticked) 0.06 is added for the radiator airflow and the rough real underbody."),
+         "cars: about ±6% on average, up to ±13%. Imported models have a closed front and a smooth floor, so for a "
+         "combustion car (Electric car unticked) 0.08 is added for the radiator airflow and the rough real "
+         "underbody. Differences between close variants (under ~5%) are below what BIRD can resolve."),
         ("Calibrated drag · kW",
          "Air-resistance force on the model at the set air speed (in newtons), and the power needed only to "
          "push through the air at that speed. Both grow fast with speed (force with speed², power with speed³)."),
@@ -234,11 +235,11 @@ if bpy is not None:
             ('NONE', "None", "Show only the raw FluidX3D drag")], default='CAR')
         electric_car: BoolProperty(
             name="Electric car", default=False, update=lambda self, ctx: _redraw_views(),
-            description="Tick for an electric car. Unticked (combustion engine), 0.06 is added to the calibrated Cd "
-                        "for the radiator airflow and the rough real underbody (exhaust, suspension, tank) that "
-                        "imported models leave out. Measured on three combustion cars (Lexus ES 300h, Range Rover "
-                        "Velar, Range Rover L405): 0.06 ± 0.02. Electric cars have little cooling airflow and a flat "
-                        "battery floor, so nothing is added")
+            description="Tick for an electric car. Unticked (combustion engine), 0.08 is added to the calibrated Cd "
+                        "for the radiator airflow (about 0.05) and the rough real underbody (exhaust, suspension, tank; "
+                        "about 0.03) that imported models leave out. Measured on four combustion cars (Lexus ES 300h, "
+                        "Range Rover Velar and L405, BMW M4): 0.08 ± 0.03. Electric cars have little cooling airflow "
+                        "and a flat battery floor, so nothing is added")
         resolution: EnumProperty(name="Resolution", items=RES_ITEMS, default='LOW')
         forward_axis: EnumProperty(name="Nose Direction", items=AXIS_ITEMS, default='NEG_Y',
                                    description="Which way the front of the model faces; the air blows at it")
@@ -325,6 +326,7 @@ if bpy is not None:
         grid_info: StringProperty(default="")
         case_dir: StringProperty(default="")
         result_file: StringProperty(default="")
+        cal_v: IntProperty(default=0)  # 3 = calibration factor already includes the v0.6.3 shape scaling
         show_planes: BoolProperty(name="Planes", default=True,
                                   description="Show or hide all planes added by clicking on the model (viewport and render)",
                                   update=lambda self, ctx: _update_planes_visibility(self))
@@ -808,7 +810,7 @@ if bpy is not None:
                 if area.type == 'VIEW_3D':
                     area.tag_redraw()
 
-    COMBUSTION_DCD = 0.06  # mean of published - calibrated on the Lexus ES 300h, Velar and L405 (sd 0.02)
+    COMBUSTION_DCD = 0.08  # mean of published - calibrated on Lexus ES 300h, Velar, L405, BMW M4 (sd 0.03), v0.6.3
 
     def _extra_cd(st):
         """Cd that the closed, smooth model leaves out (combustion cars: radiator airflow, rough underbody)."""
@@ -816,8 +818,15 @@ if bpy is not None:
             return COMBUSTION_DCD
         return 0.0
 
+    def _car_cal(cal, calv):
+        """Car-calibration factor of a stored result. Results from before v0.6.3 stored run 1's factor; scale it
+        like the current table (Car factors are about 0.5, the bluff-body ones about 0.4)."""
+        if cal and not calv and cal > 0.45:
+            return cal * fx_backend.CAR_SHAPE_SCALE
+        return cal
+
     def _calibrated_cd(st):
-        return st.cd * st.cal + _extra_cd(st)
+        return st.cd * _car_cal(st.cal, st.cal_v) + _extra_cd(st)
 
     def _calibrated_scale(st):
         """Factor from raw to calibrated drag force and power."""
@@ -838,6 +847,7 @@ if bpy is not None:
         if meta.get('cross_cells'):
             st.blockage = meta['frontal'] / meta['cross_cells']
         st.cal = meta.get('cal') or 0.0
+        st.cal_v = 3
         st.has_result = True
 
     def _record_history(st, meta, fin):
@@ -849,7 +859,7 @@ if bpy is not None:
         hist.append(dict(case=meta.get('case', '?'), engine=st.engine,
                          quality={'FLUIDX3D': st.quality, 'OPENFOAM': st.of_quality}.get(st.engine, st.resolution), cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
                          cd=round(st.cd, 4), se=round(st.se_cd, 4), cal=round(st.cal, 4), cl=round(st.cl, 4),
-                         dcd=round(_extra_cd(st), 3),
+                         dcd=round(_extra_cd(st), 3), calv=3,
                          area=round(st.area, 3), drag=round(st.drag_n * (_calibrated_scale(st) if st.cal else 1.0), 1),
                          power=round(st.power_kw * (_calibrated_scale(st) if st.cal else 1.0), 2), status=fin,
                          time=time.strftime('%Y-%m-%d %H:%M')))
@@ -2364,7 +2374,7 @@ if bpy is not None:
                 if h.get('engine') == 'OPENFOAM':
                     r.label(text="%.3f" % cd)
                 else:
-                    r.label(text=("%.3f (%.2f)" % (cd * cal + h.get('dcd', 0.0), cd)) if cal else ("- (%.2f)" % cd))
+                    r.label(text=("%.3f (%.2f)" % (cd * _car_cal(cal, h.get('calv', 0)) + h.get('dcd', 0.0), cd)) if cal else ("- (%.2f)" % cd))
             if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
                 L.label(text="OF = OpenFOAM: Cd needs no calibration")
             L.operator("slipstream.clear_history", icon='TRASH')

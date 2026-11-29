@@ -188,50 +188,56 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
   bias depends on the body type: the Ahmed body needs a much stronger correction than a car, so choose the matching
   profile. Lift and pressure colours are not calibrated. Neither FP16C storage nor a lower lattice speed (0.05) changed
   the raw results: the bias comes from the grid resolution and the missing wall model.
-* **Real cars (v0.7.2).** 23 Sketchfab/game models, Fine (162–180 cells long on the 8 GB GPU), moving road, Car
-  calibration, 140 km/h (the first four at 100 km/h; Cd was the same at both speeds on the ID.4):
+* **Real cars (v0.7.2, checked again on 29 Nov 2026).** 27 Sketchfab/game models, Fine (162–180 cells long on the
+  8 GB GPU), moving road, Car calibration, 140 km/h (the first four at 100 km/h; Cd was the same at both speeds on
+  the ID.4). The models with door animations were checked and rerun; four with wrong animations were removed.
 
   | Model | Electric car / Combustion type | Raw Cd | Calibrated Cd | Published | Error |
   |---|---|---|---|---|---|
   | Porsche Taycan | ✓ | 0.449 | 0.241 | 0.22 | +10 % |
   | Zeekr 7X 2025 | ✓ | 0.496 | 0.265 | 0.247 | +7 % |
   | VW ID.4 2021 | ✓ | 0.499 | 0.265 | 0.28 | −5 % |
-  | Lexus ES 300h | – Efficient (+0.02) | 0.422 | 0.246 | 0.26 | −5 % |
-  | Range Rover Velar First Edition 2018 | – Sport (+0.08) | 0.494 | 0.344 | 0.32 (best) – 0.36 (V6) | +1 % |
-  | Range Rover L405 | – Sport (+0.08) | 0.513 | 0.354 | 0.34 – 0.35 | +3 % |
-  | BMW M4 G82 Coupé 2021 | – Sport (+0.08) | 0.439 | 0.315 | 0.34 | −7 % |
-  | Cupra Formentor 2021 | – Standard (+0.05) | 0.477 | 0.305 | 0.33 (review, not Cupra) | −8 % |
-  | Hyundai Kona Electric 2024 | ✓ | 0.508 | 0.270 | 0.27 | −0 % |
-  | Hyundai Ioniq 9 2026 | ✓ | 0.503 | 0.269 | 0.269 (0.259 camera mirrors) | −0 % |
+  | Hyundai Kona Electric 2024 | ✓ | 0.508 | 0.270 | 0.27 | 0 % |
   | Hyundai Ioniq 6 2025 | ✓ | 0.420 | 0.226 | 0.21 | +7 % |
-  | Hyundai Ioniq 5 N 2025 | ✓ | 0.501 | 0.267 | not published (Ioniq 5: 0.288) |  |
-  | Škoda Octavia 2024 | – Efficient (+0.02) | 0.421 | 0.246 | 0.24 (from) | +3 % |
   | Škoda Elroq 2025 | ✓ | 0.517 | 0.275 | 0.26 (0.261–0.281) | +6 % |
-  | Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.434 | 0.253 | 0.26 (from) | −3 % |
-  | Polestar 4 2026 | ✓ | 0.473 | 0.254 | 0.269 | −6 % |
-  | Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.477 | 0.275 | 0.282 (0.281–0.309) | −3 % |
-  | Škoda Peaq 2026 | ✓ | 0.474 | 0.254 | 0.249 | +2 % |
+  | Polestar 4 2026 | ✓ | 0.457 | 0.245 | 0.269 | −9 % |
   | Polestar 3 2027 | ✓ | 0.527 | 0.282 | 0.29 | −3 % |
   | Polestar 2 2020 | ✓ | 0.475 | 0.255 | 0.278 | −8 % |
-  | VW Tiguan 2025 | – Efficient (+0.02) | 0.499 | 0.286 | 0.28 | +2 % |
-  | Kia K4 Hatchback 2025 | – Standard (+0.05) | 0.477 | 0.305 | 0.30 (GT-Line 0.31) | +2 % |
-  | Kia EV5 2026 | ✓ | 0.491 | 0.261 | 0.29 | −10 % |
+  | Geely E2 2026 | ✓ | 0.529 | 0.281 | 0.29 (evkx, not Geely) | −3 % |
+  | Lexus ES 300h | – Efficient (+0.02) | 0.422 | 0.246 | 0.26 | −5 % |
+  | Škoda Octavia 2024 | – Efficient (+0.02) | 0.421 | 0.246 | 0.24 (from) | +3 % |
+  | Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.434 | 0.253 | 0.26 (from) | −3 % |
+  | Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.477 | 0.275 | 0.282 (0.281–0.309) | −3 % |
+  | VW Arteon 2022 | – Efficient (+0.02) | 0.418 | 0.244 | 0.265 | −8 % |
+  | AITO M9 2026 (EREV) | – Efficient (+0.02) | 0.492 | 0.283 | 0.26 | +9 % |
+  | Cupra Formentor 2021 | – Standard (+0.05) | 0.477 | 0.305 | 0.33 (review, not Cupra) | −8 % |
+  | Range Rover Velar 2018 | – Sport (+0.08) | 0.494 | 0.344 | 0.32 (best) – 0.36 (V6) | +1 % |
+  | Range Rover L405 | – Sport (+0.08) | 0.513 | 0.354 | 0.34 – 0.35 | +3 % |
+  | BMW M4 G82 2021 | – Sport (+0.08) | 0.439 | 0.315 | 0.34 | −7 % |
+  | Mercedes-AMG G63 2020 | – Sport (+0.08) | 0.563 | 0.379 | 0.55 | −31 % |
+  | Hyundai Ioniq 9 2026 | ✓ | 0.558 | 0.298 | 0.269 (rear-left door open in the model) | – |
+  | Lucid Air Sapphire 2024 | ✓ | 0.457 | 0.245 | 0.197 (Lucid Air; Sapphire not published) | – |
+  | Honda Civic RS 2024 | – Standard (+0.05) | 0.451 | 0.292 | not published | – |
+  | Honda Prelude 2026 | – Efficient (+0.02) | 0.454 | 0.263 | not published | – |
+  | Honda Vezel RS (HR-V) | – Efficient (+0.02) | 0.509 | 0.291 | not published | – |
+  | Geely Monjaro EM-i 2026 | – Efficient (+0.02) | 0.498 | 0.286 | not published | – |
 
-  22 cars with a published value: average error 4.5 % (electric 5.3 %, combustion 3.5 %), worst 10 %. v0.7.1 with
-  one combustion value (+0.05): 7.0 %, worst 16 %; v0.6.3–v0.7.0 (×0.95, +0.08): 8.5 %, worst 23 %.
-  * **Electric cars** (12): published / calibrated = 1.004 ± 0.07 of DrivAerML run 1's factor, so v0.7.1 dropped the
-    0.95 scaling of v0.6.3 (fitted on three electric cars and five DrivAerML variants).
-  * **Combustion cars** (10) read low without a correction, because the models leave out the radiator airflow and
-    the rough real underbody (DrivAerNet++: detailed vs smooth fastbacks 0.273 vs 0.244). The gap depends on the car:
-    0.023 ± 0.009 for Octavia, Octavia Combi, Kodiaq, Tiguan and Lexus ES (radiator shutters, covered floors; the
-    Lexus is a hybrid), 0.06 for the Formentor and K4, 0.084 ± 0.018 for the BMW M4 and the Range Rovers. Hence the
-    three *Combustion* types (+0.02 / +0.05 / +0.08). The types were assigned to these same cars, so this is an
-    in-sample result; expect larger errors on new cars.
+  21 cars with a published value: average error 6.6 %, worst 31 % (G63); without the G63, 5.4 %, worst 10 %.
+  * **Electric cars** (10): published / calibrated = 1.003 ± 0.069 of DrivAerML run 1's factor, so the Car factor
+    stays unscaled (v0.7.1).
+  * **Combustion cars:** Efficient cars needed +0.023 (6 cars), the Range Rovers and BMW M4 +0.084, the Formentor
+    +0.075. The types stay +0.02 / +0.05 / +0.08. The Arteon (−8 %), AITO M9 (+9 %) and Geely E2 (−3 %) were run
+    after the types were set (an out-of-sample check).
+  * **G63:** published 0.55, BIRDaero 0.38 (raw 0.563 vs 0.49–0.51 for the Range Rovers). Brick-shaped off-roaders
+    come out far too low; no setting corrects this yet.
+  * **Model problems found:** the Ioniq 9 model has its rear-left door about 24 cm open (excluded); the Polestar 4
+    model had two tailgate parts floating 0.8 m above the roof (run without them). The Lucid Air Sapphire has no
+    published figure (the Air's 0.197 is for other wheels and without the Sapphire's aero parts); the Civic RS,
+    Prelude, Vezel RS and Monjaro EM-i have none either; the Ioniq 5 N is being reimported. These are not in the
+    averages.
   * Published figures are the makers' best case (smallest wheels, closed shutters); some models have bigger wheels
-    or other mirrors than that version. The Formentor's 0.33 comes from a review, not from Cupra; the Ioniq 5 N has
-    no published figure and is not in the averages.
-  * The Velar model's body was hollow at the front and rear (open wheel arches into an empty inside) until the
-    v0.6.0 enclosed fill; the Formentor needed the fill as well.
+    or other mirrors than that version. The Formentor's 0.33 comes from a review and the Geely E2's 0.29 from evkx,
+    not from the makers.
 * **Reference shapes (v0.6.3 check).** Five DrivAerML variants across the dataset's drag range (Cd 0.237–0.340,
   fixed floor, 140 km/h, Fine 180 cells): factor 0.507 ± 0.039, rising with drag (0.449 … 0.548); run 1, used for
   the original calibration, is one of the draggiest (0.537), so v0.6.3 lowered the Car calibration by 5 % (factor

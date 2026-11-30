@@ -83,6 +83,41 @@ void main_setup() { // BIRDaero wind tunnel; required extensions in defines.hpp:
 		if(ground==2u&&z==0u) { lbm.flags[n] = TYPE_S; lbm.u.y[n] = 0.0f; }
 		if(x==0u||x==Nx-1u||y==0u||y==Ny-1u||z==Nz-1u||(ground==0u&&z==0u)) lbm.flags[n] = TYPE_E;
 	});
+	// nested ("zoom") run, v0.9.0: this grid is a finer box around the model inside a coarse run of the whole tunnel.
+	// Its open faces take the coarse run's time-averaged velocity and density, and the air inside starts from it.
+	// fine cell (x, y, z) sits at coarse cell (ax + x/r, ay + y/r, az + z/r); the coarse field is down-sampled by ds
+	const bool nest = bird_case.count("nest_field")>0u;
+	if(nest) {
+		std::ifstream nf(slip_get("nest_field"), std::ios::binary);
+		uint hd[6] = { 0u, 0u, 0u, 0u, 0u, 0u }; // magic, bx, by, bz, ds, samples
+		nf.read((char*)hd, sizeof(hd));
+		if(hd[0]!=0x58464C53u) print_error("BIRDaero: nest_field is not a BIRDaero field.bin");
+		const uint cbx=hd[1], cby=hd[2], cbz=hd[3], cds=max(1u, hd[4]);
+		vector<float> cf((size_t)cbx*(size_t)cby*(size_t)cbz*4ull);
+		nf.read((char*)cf.data(), (std::streamsize)(cf.size()*sizeof(float)));
+		const float r=slip_f("nest_r"), ax=slip_f("nest_ax"), ay=slip_f("nest_ay"), az=slip_f("nest_az");
+		const float off = 0.5f*(float)(cds-1u); // centre of a down-sampled block, in coarse cells
+		auto cl = [](const int v, const int hi) { return v<0 ? 0 : (v>hi ? hi : v); };
+		parallel_for(lbm.get_N(), [&](ulong n) {
+			const uchar f = lbm.flags[n];
+			if(f&TYPE_S) return; // body and road keep their own velocity
+			uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+			const float bx=(ax+(float)x/r-off)/(float)cds, by=(ay+(float)y/r-off)/(float)cds, bz=(az+(float)z/r-off)/(float)cds;
+			const int x0=(int)std::floor(bx), y0=(int)std::floor(by), z0=(int)std::floor(bz);
+			const float wx=bx-(float)x0, wy=by-(float)y0, wz=bz-(float)z0;
+			double su=0.0, sv=0.0, sw=0.0, sr=0.0, ws=0.0;
+			for(int k=0; k<8; k++) {
+				const int i=cl(x0+(k&1), (int)cbx-1), j=cl(y0+((k>>1)&1), (int)cby-1), l=cl(z0+((k>>2)&1), (int)cbz-1);
+				const ulong c = 4ull*((ulong)i+((ulong)j+(ulong)l*(ulong)cby)*(ulong)cbx);
+				if(cf[c+3ull]<=0.0f) continue; // block without air (inside the body): no data
+				const double w = (double)((k&1) ? wx : 1.0f-wx)*(double)(((k>>1)&1) ? wy : 1.0f-wy)*(double)(((k>>2)&1) ? wz : 1.0f-wz);
+				su += w*cf[c]; sv += w*cf[c+1ull]; sw += w*cf[c+2ull]; sr += w*cf[c+3ull]; ws += w;
+			}
+			if(ws<1E-6) return; // keep the free stream
+			lbm.u.x[n] = (float)(su/ws); lbm.u.y[n] = (float)(sv/ws); lbm.u.z[n] = (float)(sw/ws); lbm.rho[n] = (float)(sr/ws);
+		});
+		print_info("BIRDAERO nest r="+to_string(r, 3u)+" coarse "+to_string(cbx)+"x"+to_string(cby)+"x"+to_string(cbz)+" ds="+to_string(cds));
+	}
 
 	// ------------------------------------------------------------------------- frontal area and probe cells
 	ulong frontal = 0ull;
@@ -158,6 +193,17 @@ void main_setup() { // BIRDaero wind tunnel; required extensions in defines.hpp:
 	while(lbm.get_t()+1ull<T_total) {
 		const ulong steps = min(report_every, T_total-lbm.get_t());
 		lbm.run(steps, T_total);
+		if(nest) { // zoom box outlet: pressure stays at the coarse run's value, the velocity follows the flow just inside
+			// (zero gradient), so the wake leaves freely instead of being forced into the coarse run's wake
+			Memory<float>& U = lbm.lbm_domain[0]->u;
+			const ulong NN = lbm.get_N();
+			for(uint c=0u; c<3u; c++) for(uint z=1u; z+1u<Nz; z++) {
+				const ulong a = (ulong)c*NN+((ulong)(Ny-2u)+(ulong)z*(ulong)Ny)*(ulong)Nx, b = a+(ulong)Nx;
+				U.read_from_device(a+1ull, (ulong)Nx-2ull);
+				for(uint x=1u; x+1u<Nx; x++) U.data()[b+x] = U.data()[a+x];
+				U.write_to_device(b+1ull, (ulong)Nx-2ull);
+			}
+		}
 		if((lbm.get_t()&1ull)==0ull) lbm.run(1u, T_total+1ull); // evaluate forces on odd time steps only: with in-place
 		// (esoteric-pull) streaming, the force field of solid cells read on even steps is badly scattered (tested:
 		// Cd 0.44 +- 3.7 on even vs 0.51 +- 0.08 on odd steps for the same flow)

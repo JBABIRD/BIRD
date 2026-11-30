@@ -27,7 +27,7 @@ import numpy as np
 FX_REPO = "https://github.com/ProjectPhysX/FluidX3D"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETUP_TEMPLATE = os.path.join(HERE, "fluidx3d", "birdaero_setup.cpp")
-SETUP_VERSION = "6"
+SETUP_VERSION = "8"
 
 NU_AIR = 1.48e-5
 RHO_AIR = 1.225
@@ -41,7 +41,14 @@ QUALITY = {
     'STANDARD': dict(cells=145, warm=4.0, avg=4.0),
     'FINE': dict(cells=180, warm=4.0, avg=6.0),
     'MAX': dict(vram_share=1.0, warm=4.0, avg=6.0),
+    # v0.9.0, experimental: a Standard run of the whole tunnel, then a box around the model with ~2.5x finer cells
+    # whose faces take the coarse run's averaged flow (one-way nesting). The fine pass starts from the coarse flow, so
+    # it needs less warm-up.
+    'ZOOM': dict(cells=360, coarse='STANDARD', warm=2.0, avg=4.0, zoom=True),
 }
+# the fine box of a Zoom run around the model: ahead / behind in model lengths, height in model heights (from the
+# road), to each side in model heights
+ZOOM_BOX = dict(ahead=0.5, behind=1.5, height=2.1, side=0.6)
 # Calibration: factor = reference drag / simulated drag at the same quality (RTX 4070 tests, Nov 2026).
 # FluidX3D has no wall model, so raw drag reads ~2-3x high on these grids; how much depends on the body type.
 #  CAR   - DrivAerML run 1 (open dataset, CC-BY-SA; realistic car with wheels, mirrors, detailed underbody; static
@@ -60,6 +67,20 @@ CALIBRATIONS = {
             174: CAR_SHAPE_SCALE * DRIVAER_CDA / 1.257},
     'BLUFF': {91: AHMED_CD / 0.834, 144: AHMED_CD / 0.768, 182: AHMED_CD / 0.735},
 }
+
+
+# reference / simulated drag of Zoom runs (fine box ~360 cells along the model). Fitted on five real cars with
+# published Cd on the moving road (Octavia, Octavia Combi, Kona Electric, Polestar 3, Ioniq 6; 30 Nov 2026):
+# 0.646 +/- 0.032 (5 %), mean error 3.8 % - as good as Fine on the same cars (3.7 %). DrivAerML run 1 (fixed floor)
+# gives 0.729 here: at Zoom the fixed-floor reference no longer transfers to the moving road as it does at Fine.
+ZOOM_CALIBRATIONS = {'CAR': 0.646}
+
+
+def calibration_zoom(profile):
+    f = ZOOM_CALIBRATIONS.get(profile)
+    if f is None:
+        return None, "Zoom runs are calibrated for cars only: only the raw drag is shown."
+    return float(f), ""
 
 
 def calibration(profile, cells_along):
@@ -428,6 +449,92 @@ class Plan:
         return s, t
 
 
+class NestPlan(Plan):
+    """The fine box of a Zoom run: a finer grid around the model inside a coarse Plan.
+
+    lo, hi: the box in coarse tunnel-grid coordinates (flow, up, across); the box stands on the coarse road
+    (lo[1] = 0). r: fine cells per coarse cell. Fine tunnel coordinate g_f = a + (g_c - b) * r with b = (lo0, 1, lo2)
+    and a = (0, 1, 0), so the road layer (tunnel y 0..1) and the model's ground contact line up in both grids."""
+
+    def __init__(self, coarse, lo, hi, r, precision='FP16S'):
+        q = QUALITY['ZOOM']
+        self.coarse = coarse
+        self.r = float(r)
+        self.lo, self.hi = np.asarray(lo, float), np.asarray(hi, float)
+        ext = (self.hi - self.lo) * self.r
+        self.W, self.H, self.D = (int(np.ceil(e)) for e in ext)  # along, up, across
+        self.N = self.W * self.H * self.D
+        self.memory_mb = self.N * bytes_per_cell(precision) / 1048576.0
+        self.mpu = coarse.mpu
+        self.dx = coarse.dx / self.r
+        self.cells_per_m = 1.0 / self.dx
+        self.L_cells = coarse.L_cells * self.r
+        self.Lm, self.Hm, self.Wm = coarse.Lm, coarse.Hm, coarse.Wm
+        self.box_m = np.array([self.W, self.H, self.D], float) * self.dx
+        self.up_m = coarse.up_m
+        self.gap_m = coarse.gap_m
+        self.ground = coarse.ground
+        self.road_still = max(3, int(round(ROAD_STILL_M / self.dx)))
+        self.speed = coarse.speed
+        self.re = coarse.re
+        self.lbm_u = coarse.lbm_u
+        self.lbm_nu = self.lbm_u * self.L_cells / self.re
+        self.steps_per_L = self.L_cells / self.lbm_u
+        self.avg_start = int(round(q['warm'] * self.steps_per_L))
+        self.steps = int(round((q['warm'] + q['avg']) * self.steps_per_L))
+        self.report_every = max(10, int(self.steps_per_L / 60))
+        self.avg_every = self.report_every * max(1, int(round((self.steps - self.avg_start) / 40.0
+                                                              / self.report_every)))
+        self.ds = max(1, int(np.ceil((self.N / 16.0e6) ** (1.0 / 3.0))))
+        self.blockage = coarse.blockage
+        self.reduced = False
+        self.limit = 'budget'
+        self.b = np.array([self.lo[0], 1.0, self.lo[2]])
+        self.a = np.array([0.0, 1.0, 0.0])
+
+    @staticmethod
+    def box_for(coarse, gmin, gmax):
+        """Fine box (lo, hi in coarse tunnel-grid coordinates) around a model with grid bounds gmin/gmax."""
+        Lc, Hc = gmax[0] - gmin[0], gmax[1] - gmin[1]
+        zb = ZOOM_BOX
+        lo = np.array([gmin[0] - zb['ahead'] * Lc, 0.0, gmin[2] - zb['side'] * Hc])
+        hi = np.array([gmax[0] + zb['behind'] * Lc, max(zb['height'] * Hc, gmax[1] + zb['side'] * Hc),
+                       gmax[2] + zb['side'] * Hc])
+        m = 4.0  # stay a few coarse cells inside the coarse tunnel's own boundaries
+        lo = np.maximum(lo, [m, 0.0, m])
+        hi = np.minimum(hi, [coarse.W - m, coarse.H - m, coarse.D - m])
+        return np.floor(lo), np.ceil(hi)
+
+    @staticmethod
+    def ratio_for(coarse, lo, hi, budget_mb, precision='FP16S', max_cells=None):
+        """Fine cells per coarse cell: ZOOM cells along the model, or fewer if the box would not fit the budget."""
+        r = QUALITY['ZOOM']['cells'] / coarse.L_cells
+        n_c = float(np.prod(np.asarray(hi) - np.asarray(lo)))
+        cap = budget_mb * 1048576.0 / bytes_per_cell(precision)
+        if max_cells:
+            cap = min(cap, max_cells)
+        r_fit = (cap / n_c) ** (1.0 / 3.0)
+        return min(r, r_fit), r_fit < r
+
+    def placement(self, mn, mx):
+        s_c, t_c = self.coarse.placement(mn, mx)
+        return s_c * self.r, self.a + (t_c - self.b) * self.r
+
+    def nest_lines(self, coarse_field):
+        """Case-file lines that tell the solver where the coarse field is and how the grids line up (FX axes)."""
+        # fine tunnel coordinate of fine fx cell i (centre): t_f = i + 0.5; coarse t_c = b + (t_f - a) / r;
+        # coarse fx index = t_c - 0.5  ->  A + i / r with A = b + (0.5 - a) / r - 0.5  (tunnel axes, then FX order)
+        A = self.b + (0.5 - self.a) / self.r - 0.5
+        ax, ay, az = A[2], A[0], A[1]  # FX: x across, y flow, z up
+        return ["nest_field=" + coarse_field.replace('\\', '/'), "nest_r=%.9g" % self.r,
+                "nest_ax=%.9g" % ax, "nest_ay=%.9g" % ay, "nest_az=%.9g" % az]
+
+    def summary(self):
+        return ("Zoom: %d x %d x %d = %.1f M cells (%.1f GB), %.1f mm cells, model %d cells long, %d steps; "
+                "coarse pass %s" % (self.W, self.H, self.D, self.N / 1e6, self.memory_mb / 1024, self.dx * 1000,
+                                    round(self.L_cells), self.steps, self.coarse.summary()))
+
+
 def tunnel_to_fx(p):
     p = np.asarray(p, dtype=np.float64)
     return np.stack([p[..., 2] - 0.5, p[..., 0] - 0.5, p[..., 1] - 0.5], axis=-1)
@@ -490,7 +597,10 @@ def prepare_geometry(G, plan, probes=None, normals=None, close_m=0.01, fill_gain
         nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-12)[:, None]
         cells = np.full(len(p), np.iinfo(np.uint64).max, dtype=np.uint64)
         todo = np.ones(len(p), dtype=bool)
-        for d in (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0):
+        k = max(1.0, 0.027 / plan.dx)  # search as far in metres as at Fine (~16 cm), also on Zoom's finer cells
+        steps = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0) if k == 1.0 else tuple(
+            np.unique(np.round(np.concatenate([[1.0, 1.5, 2.0, 2.5, 3.0], np.linspace(4.0, 6.0 * k, 8)]), 1)))
+        for d in steps:
             for sgn in (1.0, -1.0):  # outward first, then the other side (soup meshes have mixed normals)
                 idx = np.flatnonzero(todo)
                 if idx.size == 0:
@@ -519,10 +629,10 @@ def prepare_geometry(G, plan, probes=None, normals=None, close_m=0.01, fill_gain
     return dict(origin_fx=origin_fx, size_fx=size_fx, mask_fx=mask_fx, probe_cells=cells, info=info)
 
 
-def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
+def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None, extra=()):
     os.makedirs(case_dir, exist_ok=True)
     for f in ('stop', 'field.bin', 'probes_out.bin', 'forces.csv', 'info.txt', 'solid.bin', 'probe_cells.bin',
-              'probes.bin'):
+              'probes.bin', 'surface_force.bin', 'force_slices.bin'):
         p = os.path.join(case_dir, f)
         if os.path.exists(p):
             os.remove(p)
@@ -542,7 +652,7 @@ def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
              "lbm_u=%.9g" % plan.lbm_u, "lbm_nu=%.9g" % plan.lbm_nu,
              "steps=%d" % plan.steps, "avg_start=%d" % plan.avg_start, "avg_every=%d" % plan.avg_every,
              "report_every=%d" % plan.report_every, "ground=%d" % ground, "ds=%d" % plan.ds,
-             "road_still=%d" % getattr(plan, 'road_still', 3)]
+             "road_still=%d" % getattr(plan, 'road_still', 3)] + list(extra)
     os.makedirs(os.path.join(fx_dir, 'bin'), exist_ok=True)
     with open(os.path.join(fx_dir, 'bin', 'birdaero_case.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')

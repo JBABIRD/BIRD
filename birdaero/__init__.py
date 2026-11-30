@@ -258,7 +258,10 @@ if bpy is not None:
             ('STANDARD', "Standard", "145 cells along the model, 4 + 4 model lengths of air"),
             ('FINE', "Fine", "180 cells along the model, longer averaging"),
             ('MAX', "Max (all GPU memory)", "As many cells as the GPU budget allows: most detail, slowest; "
-                                           "calibration is only measured up to Fine")], default='STANDARD')
+                                           "calibration is only measured up to Fine"),
+            ('ZOOM', "Fine Zoom (experimental)", "A Standard run of the whole tunnel, then a box around the model with "
+                                                 "~360 cells along it, fed by the coarse run's flow: 2x finer than "
+                                                 "Fine for about 1.4x the time")], default='STANDARD')
         tunnel: EnumProperty(name="Tunnel Size", items=[
             ('COMPACT', "Compact", "Smaller box, more cells on the model, more wall effect"),
             ('STANDARD', "Standard", "About 3% blockage for a car"),
@@ -673,6 +676,48 @@ if bpy is not None:
     class _Stopped(Exception):
         pass
 
+    def _zoom_coarse_pass(state, exe, cj, fine, log):
+        """Zoom run, first pass: the whole tunnel on the coarse grid. Returns the case-file lines for the fine pass and
+        the share of the total work this pass took (for the progress bar)."""
+        info = state['info']
+        cp = cj['plan']
+        info.update(status='coarse pass: voxelizing the model')
+        geo = fx_backend.prepare_geometry(cj['G'], cp)
+        if state.get('stop'):
+            raise _Stopped()
+        fx_backend.write_case(os.path.dirname(os.path.dirname(exe)), cj['case_dir'], cp,
+                              fx_backend.tunnel_to_fx(cj['G']), geo)
+        cost_c, cost_f = float(cp.steps) * cp.N, float(fine.steps) * fine.N
+        frac = cost_c / (cost_c + cost_f)
+        runner = fx_backend.Runner(exe, cj['case_dir'], log=log)
+        state['runner'] = runner
+        runner.start()
+        while not runner.done:
+            time.sleep(0.4)
+            if state.get('stop'):
+                runner.stop()
+                while not runner.done:
+                    time.sleep(0.2)
+                raise _Stopped()
+            if runner.t > 0:
+                el = time.time() - runner.start_time
+                rate = runner.t * cp.N / max(1e-6, el)
+                info['progress'] = frac * runner.progress
+                info['rate'] = rate / 1e6
+                info['eta'] = (runner.eta() or 0.0) + cost_f / max(rate, 1.0)
+                info['status'] = 'coarse pass (whole tunnel)'
+        if runner.device.get('memory_mb'):
+            fx_backend.save_device_info(dict(runner.device))
+        field = os.path.join(cj['case_dir'], 'field.bin')
+        if not os.path.exists(field) or (runner.error and 'unstable' in runner.error):
+            raise RuntimeError("Zoom run: the coarse pass failed: " + (runner.error or "no flow field written"))
+        finfo = fx_backend.read_info(cj['case_dir'])
+        res = fx_backend.coefficient_stats(fx_backend.read_forces(cj['case_dir']), cp,
+                                           int(finfo.get('frontal_cells', runner.frontal or 1)))
+        if res:
+            info['coarse_cd'] = res['cd']
+        return fine.nest_lines(field), frac
+
     def _fx_worker(state):
         """Background thread: get + build FluidX3D, run the case, read results (no bpy access here)."""
         info, job = state['info'], state['job']
@@ -690,7 +735,11 @@ if bpy is not None:
             exe = fx_backend.build(job['fx_dir'], job['precision'], log=log)
             if state.get('stop'):
                 raise _Stopped()
-            info.update(status='voxelizing the model')
+            extra, frac = [], 0.0
+            cj = job.get('coarse')
+            if cj:
+                extra, frac = _zoom_coarse_pass(state, exe, cj, plan, log)
+            info.update(status='voxelizing the model' + (' (zoom box)' if cj else ''))
             t0 = time.time()
             geo = fx_backend.prepare_geometry(job['G'], plan, job['probes'], job['normals'])
             gi = geo['info']
@@ -707,7 +756,8 @@ if bpy is not None:
             if state.get('stop'):
                 raise _Stopped()
             info.update(status='writing case')
-            fx_backend.write_case(job['fx_dir'], job['case_dir'], plan, fx_backend.tunnel_to_fx(job['G']), geo)
+            fx_backend.write_case(job['fx_dir'], job['case_dir'], plan, fx_backend.tunnel_to_fx(job['G']), geo,
+                                  extra=extra)
             info.update(status='voxelizing on the GPU')
             runner = fx_backend.Runner(exe, job['case_dir'], log=log)
             state['runner'] = runner
@@ -724,11 +774,12 @@ if bpy is not None:
                     state['meta']['frontal'] = runner.frontal
                 if runner.t > 0:
                     el = time.time() - runner.start_time
-                    info['progress'] = runner.progress
+                    info['progress'] = frac + (1.0 - frac) * runner.progress
                     info['rate'] = runner.t * plan.N / max(1e-6, el) / 1e6  # million cell updates per second
                     info['eta'] = runner.eta() or -1.0
                     if not stop_sent:
-                        info['status'] = 'warming up' if runner.t < plan.avg_start else 'averaging'
+                        info['status'] = (('zoom: ' if cj else '') +
+                                          ('warming up' if runner.t < plan.avg_start else 'averaging'))
                 if runner.frontal and time.time() - last_stats > 2.0 and runner.t >= plan.avg_start:
                     last_stats = time.time()
                     res = fx_backend.coefficient_stats(fx_backend.read_forces(job['case_dir']), plan, runner.frontal)
@@ -767,6 +818,9 @@ if bpy is not None:
             if res:
                 info['drift'] = res['drift']
             info['payload'] = dict(field=fld, solid=solid, ds=ds, samples=samples, rho=rho)
+            if info.get('coarse_cd'):
+                info['note'] = (info.get('note', '') + " Coarse pass (whole tunnel, %d cells along the model): raw Cd "
+                                "%.3f." % (round(job['coarse']['plan'].L_cells), info['coarse_cd'])).strip()
             info['finished'] = 'stopped' if (runner.stopped or stop_sent) else 'done'
             if runner.t < plan.avg_start:
                 info['note'] = "Stopped before averaging started: numbers and pictures are from a flow still forming."
@@ -2404,9 +2458,22 @@ if bpy is not None:
             if lock is not None:  # variant compare: the same grid and placement for both designs
                 mn, mx, mpu = np.array(lock['mn']), np.array(lock['mx']), lock['mpu']
             budget_mb, buf_mb = _vram_budget()
-            plan = fx_backend.Plan(mx - mn, mpu, st.speed, budget_mb, st.quality, st.tunnel, st.ground,
-                                   st.gap * unit, precision,
-                                   max_cells=fx_backend.max_cells_for_buffer(buf_mb, precision))
+            max_cells = fx_backend.max_cells_for_buffer(buf_mb, precision)
+            zoom = bool(fx_backend.QUALITY.get(st.quality, {}).get('zoom'))
+            plan = fx_backend.Plan(mx - mn, mpu, st.speed, budget_mb,
+                                   fx_backend.QUALITY['ZOOM']['coarse'] if zoom else st.quality, st.tunnel, st.ground,
+                                   st.gap * unit, precision, max_cells=max_cells)
+            coarse_job, zoom_note = None, ""
+            if zoom:  # coarse pass over the whole tunnel, then the fine box around the model
+                s_c, t_c = plan.placement(mn, mx)
+                Gc = (P * s_c + t_c).reshape(-1, 3, 3)
+                lo, hi = fx_backend.NestPlan.box_for(plan, Gc.reshape(-1, 3).min(0), Gc.reshape(-1, 3).max(0))
+                r, cut = fx_backend.NestPlan.ratio_for(plan, lo, hi, budget_mb, precision, max_cells)
+                coarse_job = dict(plan=plan, G=Gc, case_dir=os.path.join(fx_dir, 'birdaero_case_coarse'))
+                plan = fx_backend.NestPlan(plan, lo, hi, r, precision)
+                if cut:
+                    zoom_note = ("The zoom box does not fit the GPU memory budget at 360 cells along the model, so it "
+                                 "has %d." % round(plan.L_cells))
             s, t = plan.placement(mn, mx)
             M = np.eye(4)
             M[:3, :3] = s * R_full
@@ -2419,8 +2486,11 @@ if bpy is not None:
             st.re_sim = plan.re
             st.blockage = plan.blockage
             st.grid_info = plan.summary()
-            cal, cal_note = fx_backend.calibration(st.calibration, plan.L_cells)
-            notes = []
+            if zoom:
+                cal, cal_note = fx_backend.calibration_zoom(st.calibration)
+            else:
+                cal, cal_note = fx_backend.calibration(st.calibration, plan.L_cells)
+            notes = [zoom_note] if zoom_note else []
             if plan.reduced and plan.L_cells < 0.98 * fx_backend.QUALITY[st.quality].get('cells', plan.L_cells):
                 if getattr(plan, 'limit', 'budget') == 'buffer':
                     notes.append("The %s grid needs a bigger single memory block than this GPU allows (%d MB), so "
@@ -2438,7 +2508,7 @@ if bpy is not None:
                         m_per_cell=plan.dx, speed=st.speed, plan=plan, counts=counts, cross_cells=plan.H * plan.D,
                         cal=cal, case=RUN['case'], cells_along=plan.L_cells)
             job = dict(fx_dir=fx_dir, precision=precision, plan=plan, case_dir=st.case_dir, G=G, probes=Pg, normals=Ng,
-                       note=st.note)
+                       note=st.note, coarse=coarse_job)
             RUN.update(kind='FX', job=job, target=_fx_worker, finalize=_fx_finalize, meta=meta)
             return True
 

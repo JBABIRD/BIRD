@@ -100,7 +100,7 @@ play no part), November 2026:
 
 **Comparing variants:** BIRDaero ranks clearly different shapes correctly, but the calibrated difference between two
 variants is only about half the real one (the raw-Cd difference is the better estimate, so *Variant Compare* reports
-that), and differences under ~5 % (the SHIFT-SUV variants) are below what it can resolve. On its own grid the
+that), and differences under ~5 % (the SHIFT-SUV variants) are below what it can resolve at Fine. On its own grid the
 Octavia Combi read 0.4388 raw; on the same grid as the Octavia it read 0.4316. Placing the car on the grid alone
 moves the result by ~1.5 %, which is why *Variant Compare* locks the grid. The two came out identical there
 (0.4315 vs 0.4316, ± 0.002), although Škoda quotes 0.24 vs 0.26. The estate traded less drag on the roof for more at
@@ -113,6 +113,12 @@ the tail, but the totals did not move: a small rear change like this is below BI
 * **Variant Compare**: two designs on exactly the same grid; difference in counts ± uncertainty, Δ Cd·A, kW and
   kWh/100 km at 130 km/h, and which areas changed.
 * **Moving road fix** and a **not converged** warning (see above).
+* **Fine Zoom** (v0.9.0, experimental): a nested run. A coarse pass covers the whole tunnel (Standard grid), then
+  a box around the car runs with 360 cells along it (2× Fine), fed by the coarse pass's flow. It needs the same GPU
+  memory as Fine and ~1.6–2× its time.
+  * Calibrated on five real cars: factor 0.646, average error 3.8 % (Fine 3.7 % on the same cars).
+  * It resolves the Octavia liftback vs estate difference that Fine couldn't: on the same grid +0.019 ± 0.006 raw
+    against Škoda's +0.020.
 * **Apple Silicon and other GPUs** (v0.8.3): the grid is planned within the real GPU memory and largest memory
   block. Unified memory on Macs is detected (before, a Mac got a 2 GB budget). FluidX3D's own device report is
   stored, and a limit learned from an out-of-memory error is kept, so the next run fits. An unstable run (NaN) is now

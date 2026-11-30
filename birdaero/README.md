@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.8.3)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.9.0)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -174,11 +174,50 @@ and gets the same numbers; a faster GPU just finishes sooner:
 | Standard | 145 | 4 + 4 | ~4 min | ~2.5 min | ~1 min |
 | Fine | 180 | 4 + 6 | ~12 min | ~7 min | ~3 min |
 | Max | all GPU memory | 4 + 6 | 182 cells, ~13 min | 208 cells, ~13 min | 331 cells, ~37 min |
+| **Fine Zoom** (v0.9.0, experimental) | 145 in the tunnel, then **360** in a box around the car | 4 + 4, then 2 + 4 | ~20–27 min (measured, cars) | | |
 
 Times are estimated from GPU memory bandwidth and don't include setup. *Max* gives the most detail on big GPUs,
 but the calibration was only measured up to Fine, so the panel flags its calibrated value as less certain. If a
 preset doesn't fit the GPU memory budget (very large or wide models on small GPUs), it's coarsened automatically
 and the panel says so. The budget is set in the add-on preferences (default: 70% of GPU memory).
+
+### Fine Zoom (v0.9.0, experimental)
+FluidX3D uses one cell size for the whole tunnel; it has no grid refinement. In the Standard tunnel the car and its
+near wake are only about 3 % of the box, yet they get the same cells as the empty air around them. *Fine Zoom*
+puts the cells where the car is, as a **nested run** in two passes:
+1. **Coarse pass:** the whole tunnel on the Standard grid (145 cells along the car).
+2. **Zoom pass:** a box around the car with ~2.5× finer cells (360 along the car, 13 mm on a 4.7 m car).
+   * Size of the box: 0.5 car lengths ahead, 1.5 behind, 2.1 car heights high, 0.6 car heights to each side.
+   * Faces: the inflow, top and sides take the coarse pass's time-averaged flow. The outlet keeps the coarse
+     pressure but lets the wake leave freely (zero-gradient velocity).
+   * The air inside starts from the coarse flow, so the zoom pass needs only 2 car lengths of warm-up.
+
+On an 8 GB laptop GPU the zoom box is ~75 M cells (4.6 GB), the same memory as Fine, for ~1.6–2× its time. If the
+box doesn't fit the GPU, it gets fewer cells and the panel says so. The note under the result also gives the coarse
+pass's raw Cd.
+
+**Validation (30 Nov 2026).**
+* *Calibration:* Car calibration factor 0.646 ± 0.032, fitted on five real cars with published Cd on the moving road
+  (Octavia, Octavia Combi, Kona Electric, Polestar 3, Ioniq 6). Their average error is 3.8 %, as good as Fine on the
+  same cars (3.7 %). Fixed floor and Bluff calibration aren't measured for Zoom.
+* *DrivAerML on a fixed floor* asks for 0.729 at Zoom: the fixed-floor reference no longer carries over to the
+  moving road as it does at Fine.
+* *What Zoom adds is resolution for small changes:*
+
+| | Octavia (liftback) | Octavia Combi (estate) | Difference |
+|---|---|---|---|
+| Škoda | 0.24 | 0.26 | +0.020 (+8 %) |
+| Fine, raw Cd, same grid (Variant Compare) | 0.4315 | 0.4316 | 0.000: not resolved |
+| Fine Zoom, raw Cd, separate runs | 0.3366 | 0.3548 | +0.018 (+5.4 %) |
+| Fine Zoom, Variant Compare (same grid) | 0.3371 | 0.3561 | **+0.019 ± 0.006 (+5.6 %)** |
+
+* *Raw differences:* on the same grid Zoom finds +0.019 ± 0.006 against Škoda's +0.020, which supports reporting raw
+  differences in Variant Compare. Its breakdown by area fits the shape change: the estate's longer roof carries
+  less drag on the upper body (−18 counts raw), and its blunter tail more at the rear (+32).
+* *Not settled at Fine:* the Kona reads 8 % high at Zoom (2 % at Fine). Finer cells also show more of a game model's
+  gaps and missing details, so absolute values on a single car scatter as much as at Fine.
+* *Pressure colours:* surface probes are searched as far in metres as at Fine, so the colours still cover most of the
+  car (85–92 % of the vertices).
 
 ## How the FluidX3D run is set up
 * **Voxelization is done by the add-on, not by FluidX3D.** It marks every cell the surface touches (at 2× resolution),

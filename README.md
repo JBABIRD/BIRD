@@ -42,7 +42,7 @@ the manufacturers' published values:
 | Avatr 07 | ✓ | 0.264 | 0.259 | +2 % |
 | Denza Z9 GT | ✓ | 0.247 | 0.23 (evkx) | +8 % |
 | Maextro S800 2025 | ✓ | 0.241 | 0.219 | +10 % |
-| Lexus ES 300h | – Efficient (+0.02) | 0.246 | 0.26 | −5 % |
+| Lexus ES 300h (levelled) | – Efficient (+0.02) | 0.254 | 0.26 | −2 % |
 | Škoda Octavia 2024 | – Efficient (+0.02) | 0.252 | 0.24 (from) | +5 % |
 | Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.256 | 0.26 (from) | −2 % |
 | Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.288 | 0.282 (0.281–0.309) | +2 % |
@@ -59,8 +59,8 @@ the manufacturers' published values:
 | Honda Vezel RS (HR-V) | – Efficient (+0.02) | 0.291 | not published | – |
 | Geely Monjaro EM-i 2026 | – Efficient (+0.02) | 0.286 | not published | – |
 
-28 cars with a published value: average error 6.4 %; without the G63, 5.5 % (worst 11 %, no bias: +0.5 % on
-average). Electric cars 5.7 %, combustion cars 5.1 % (without the G63). A refit on all 27 would change the electric
+28 cars with a published value: average error 6.3 %; without the G63, 5.4 % (worst 11 %, no bias: +0.7 % on
+average). Electric cars 5.7 %, combustion cars 4.7 % (without the G63). A refit on all 27 would change the electric
 scale by −1.4 % (± 1.6 %) and the Efficient offset not at all (0.020), so the v0.7.2 calibration stays. The cars below
 Cd 0.23 (Taycan, Ioniq 6, Avatr 12, Maextro S800, Denza Z9 GT) all come out 7–11 % high: very low drag is
 over-estimated by about 0.02. Game models have a closed front and a smooth floor: right for an electric car, but a
@@ -113,6 +113,10 @@ the tail, but the totals did not move: a small rear change like this is below BI
 * **Variant Compare**: two designs on exactly the same grid; difference in counts ± uncertainty, Δ Cd·A, kW and
   kWh/100 km at 130 km/h, and which areas changed.
 * **Moving road fix** and a **not converged** warning (see above).
+* **Ride check and Level Car** (v0.8.2): finds the four tyres and checks that they touch the ground the same way.
+  Level Car tilts the car, wheels included, onto the ground plane through a "BIRDaero Ride" empty. Of 29 test cars,
+  four sat 2–9 mm nose-down or nose-up. Levelled, the Lexus ES read 0.254 (was 0.246, published 0.26; the road fix is
+  included in that change). The Cupra Formentor did not change (0.305).
 
 ## Screenshots
 

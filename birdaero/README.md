@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.8.1)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.8.2)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -122,6 +122,16 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
 * **Check Model** (main panel, also automatically before every run): flags an implausible size or proportions, parts
   floating away from the body (a tailgate part above the roof), an open door and animated parts (they may sit at a
   frame you don't expect). Each finding has a button that selects the parts.
+* **Ride check** (v0.8.2, part of Check Model). It finds the four tyres from the mesh alone: a circle through the
+  tread, standing on its lowest point. Then it checks that the front and rear wheels, and the left and right ones,
+  touch the ground the same way. Imported models often sit a few millimetres nose-down or nose-up; in the tunnel only
+  one axle then touches the road.
+  * **Level Car** tilts the whole car, wheels included, about the middle of its four contact points, so all four
+    tyres stand on the ground plane (z = 0).
+  * The correction sits on a new empty, **BIRDaero Ride (car name)**, and the car is parented to it, so the
+    model's own objects stay untouched. **Undo Level** takes it back.
+  * Of 29 test cars, four were not level: the Lexus ES (front 7 mm low), Cupra Formentor (9 mm), Škoda Peaq (4 mm)
+    and Range Rover L405 (front 2 mm high).
 * **Where the Drag Comes From** (FluidX3D): after a run the force on every surface cell is kept.
   * *View*: **Drag Map** colours the car by where it is pushed back (red) or pulled forward (blue);
     **Pressure** is the classic Cp view.

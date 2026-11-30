@@ -29,14 +29,14 @@ if bpy is not None:
     import threading
     import time
     import numpy as np
-    from mathutils import Matrix
+    from mathutils import Matrix, Vector
     from bpy.props import (BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty)
 
     import json
     import re
     import os
     import subprocess
-    from . import lbm, voxel, fields, fx_backend, of_backend, aero, modelcheck
+    from . import lbm, voxel, fields, fx_backend, of_backend, aero, modelcheck, ride
 
     COLL_NAME = "BIRDaero"
     OUTPUT_NAMES = ("BIRDaero Tunnel", "BIRDaero Streamlines", "BIRDaero Slice", "BIRDaero Wheels")
@@ -1538,8 +1538,21 @@ if bpy is not None:
                 pts.append((o.name, np.asarray(t, dtype=np.float64).reshape(-1, 3) @ R_full.T * mpu))
         anim = [o.name for o in objs if _animated(o)]
         issues, dims = modelcheck.check(pts, length_typed=typed, animated=anim)
+        rd = None
+        try:  # ride check: do all four tyres touch the ground the same way? (model axes, tunnel yaw/pitch left out)
+            R_axes = _rotation(st)[0]
+            T = np.concatenate([np.asarray(t, dtype=np.float64).reshape(-1, 3, 3) for t in parts if len(t)])
+            res = ride.check((T @ R_axes.T) * mpu)
+            lev, txt = ride.describe(res)
+            if lev:
+                issues.append((lev, txt, []))
+            rd = dict(text=txt, level=res.get('level'), found=res.get('found', 0), front_mm=res.get('front_mm'),
+                      side_mm=res.get('side_mm'), pitch_deg=res.get('pitch_deg'), roll_deg=res.get('roll_deg'),
+                      ground_mm=(1000.0 * float(np.mean([w['y'] for w in res['wheels']])) if res['wheels'] else None))
+        except Exception as e:  # never block a run because of the ride check
+            print("BIRDaero ride check failed:", e)
         case = _case_name(objs, context.scene)
-        st.check_result = json.dumps(dict(case=case, issues=issues, dims=dims, time=time.strftime('%H:%M')))
+        st.check_result = json.dumps(dict(case=case, issues=issues, dims=dims, ride=rd, time=time.strftime('%H:%M')))
         return issues
 
     # ------------------------------------------------------------------ colour bar (viewport overlay)
@@ -2443,6 +2456,130 @@ if bpy is not None:
             _redraw_views()
             return {'FINISHED'}
 
+    RIDE_PROP = 'birdaero_ride'  # custom property on the empty that carries a Level Car correction
+
+    def _ride_roots(objs):
+        """Top-most ancestors of the target meshes: what Level Car parents to its empty (the whole car, wheels
+        included, also its hidden parts)."""
+        tops = []
+        for o in objs:
+            t = o
+            while t.parent is not None:
+                t = t.parent
+            if t not in tops:
+                tops.append(t)
+        return tops
+
+    def _ride_empty_of(objs):
+        for t in _ride_roots(objs or []):
+            if RIDE_PROP in t:
+                return t
+        return None
+
+    def _model_mpu(context, st, objs, allT, R_axes):
+        if st.real_length > 0:
+            ext = allT.reshape(-1, 3) @ R_axes.T
+            world_len = float(ext[:, 0].max() - ext[:, 0].min()) or 1.0
+            unit = context.scene.unit_settings.scale_length or 1.0
+            return st.real_length * unit / world_len, abs(st.real_length - world_len) > 0.005 * world_len
+        return _scale_for(context, st, objs, allT, R_axes)
+
+    def _recheck(context, st, objs):
+        dg = context.evaluated_depsgraph_get()
+        pairs = [(o, t) for o in objs for t in (_object_triangles(o, dg),) if len(t)]
+        if not pairs:
+            return None
+        R_axes, R_full = _rotation(st)
+        allT = np.concatenate([t for _, t in pairs])
+        mpu, typed = _model_mpu(context, st, [o for o, _ in pairs], allT, R_axes)
+        return _check_parts(context, st, [o for o, _ in pairs], [t for _, t in pairs], R_full, mpu, typed)
+
+    class BIRDAERO_OT_level_car(bpy.types.Operator):
+        bl_idname = "birdaero.level_car"
+        bl_label = "Level Car"
+        bl_description = ("Tilt the selected car so all four tyres touch the ground plane (z = 0) the same way. The car "
+                          "is parented to a 'BIRDaero Ride' empty that carries the correction (Undo Level takes it back)")
+        bl_options = {'REGISTER', 'UNDO'}
+
+        @classmethod
+        def poll(cls, context):
+            return bool(_targets(context)) and not RUN
+
+        def execute(self, context):
+            st = context.scene.birdaero
+            objs = _targets(context)
+            _sync_length(context, st)
+            dg = context.evaluated_depsgraph_get()
+            pairs = [(o, t) for o in objs for t in (_object_triangles(o, dg),) if len(t)]
+            if not pairs:
+                self.report({'ERROR'}, "Selected meshes have no faces")
+                return {'CANCELLED'}
+            R_axes, _ = _rotation(st)
+            allT = np.concatenate([t for _, t in pairs])
+            mpu, _typed = _model_mpu(context, st, [o for o, _ in pairs], allT, R_axes)
+            res = ride.check((allT @ R_axes.T) * mpu)
+            if res.get('normal') is None:
+                self.report({'ERROR'}, "Ride check found %d of 4 tyres: can't level this model" % res.get('found', 0))
+                return {'CANCELLED'}
+            n_world = Vector((R_axes.T @ np.asarray(res['normal'])).tolist())
+            pivot = Vector((R_axes.T @ (np.asarray(res['pivot']) / mpu)).tolist())
+            rot = n_world.rotation_difference(Vector((0.0, 0.0, 1.0))).to_matrix().to_4x4()
+            target = Vector((pivot.x, pivot.y, 0.0))  # contacts on the ground plane
+            M = Matrix.Translation(target) @ rot @ Matrix.Translation(-pivot)
+            roots = _ride_roots([o for o, _ in pairs])
+            emp = next((t for t in roots if RIDE_PROP in t), None)
+            if emp is None:
+                case = _case_name([o for o, _ in pairs], context.scene)
+                emp = bpy.data.objects.new("BIRDaero Ride (%s)" % case, None)
+                emp.empty_display_type = 'ARROWS'
+                emp.empty_display_size = 0.6
+                colls = roots[0].users_collection or [context.scene.collection]
+                colls[0].objects.link(emp)
+                emp.matrix_world = Matrix.Translation(pivot)
+                emp[RIDE_PROP] = 1
+                emp['birdaero_ride_orig'] = [v for row in Matrix.Translation(pivot) for v in row]
+                context.view_layer.update()
+            for t in roots:
+                if t is emp:
+                    continue
+                mw = t.matrix_world.copy()
+                t.parent = emp
+                t.matrix_parent_inverse = emp.matrix_world.inverted()
+                t.matrix_world = mw
+            emp.matrix_world = M @ emp.matrix_world
+            context.view_layer.update()
+            issues = _recheck(context, st, objs) or []
+            d = json.loads(st.check_result) if st.check_result else {}
+            rd = d.get('ride') or {}
+            self.report({'INFO'}, "Levelled by %.2f° pitch, %.2f° roll: %s" % (
+                res['pitch_deg'] or 0.0, res['roll_deg'] or 0.0, rd.get('text', '')))
+            _redraw_views()
+            return {'FINISHED'}
+
+    class BIRDAERO_OT_unlevel_car(bpy.types.Operator):
+        bl_idname = "birdaero.unlevel_car"
+        bl_label = "Undo Level"
+        bl_description = "Put the car back the way it was imported (the Ride empty goes back to no correction)"
+        bl_options = {'REGISTER', 'UNDO'}
+
+        @classmethod
+        def poll(cls, context):
+            return _ride_empty_of(_targets(context)) is not None and not RUN
+
+        def execute(self, context):
+            st = context.scene.birdaero
+            objs = _targets(context)
+            emp = _ride_empty_of(objs)
+            orig = emp.get('birdaero_ride_orig')
+            if orig is None or len(orig) != 16:
+                self.report({'ERROR'}, "This Ride empty has no stored original placement")
+                return {'CANCELLED'}
+            emp.matrix_world = Matrix([orig[0:4], orig[4:8], orig[8:12], orig[12:16]])
+            context.view_layer.update()
+            _recheck(context, st, objs)
+            _redraw_views()
+            return {'FINISHED'}
+
     class BIRDAERO_OT_select_parts(bpy.types.Operator):
         bl_idname = "birdaero.select_parts"
         bl_label = "Select"
@@ -3076,6 +3213,28 @@ if bpy is not None:
                         c.label(text="   " + line)
 
 
+    def _draw_ride(box, context, rd, tg):
+        """Ride line of the model check: level or not, with Level Car (and Undo when a correction is applied)."""
+        emp = _ride_empty_of(tg)
+        if not rd and emp is None:
+            return
+        col = box.column(align=True)
+        col.scale_y = 0.8
+        if rd:
+            ok = rd.get('level')
+            for i, ln in enumerate(_wrap(rd.get('text', ''), _chars(context, 80))[:3]):
+                col.label(text=ln, icon=('CHECKMARK' if ok else ('ERROR' if ok is False else 'INFO')) if i == 0
+                          else 'BLANK1')
+            g = rd.get('ground_mm')
+            if g is not None and abs(g) >= 2.0:
+                col.label(text="Tyres %.0f mm %s the ground plane (z = 0)" % (abs(g), "above" if g > 0 else "below"),
+                          icon='BLANK1')
+        r = box.row(align=True)
+        if rd and (rd.get('level') is False or (rd.get('ground_mm') is not None and abs(rd['ground_mm']) >= 2.0)):
+            r.operator("birdaero.level_car", icon='ORIENTATION_GIMBAL')
+        if emp is not None:
+            r.operator("birdaero.unlevel_car", icon='LOOP_BACK')
+
     def _draw_check(L, context, st):
         row = L.row(align=True)
         row.operator("birdaero.check_model", icon='VIEWZOOM')
@@ -3091,11 +3250,15 @@ if bpy is not None:
             return
         issues = d.get('issues') or []
         box = L.box()
+        rd = d.get('ride') or {}
+        _draw_ride(box, context, rd, tg)
         if not issues:
             box.label(text="Model check: no problems found", icon='CHECKMARK')
             return
         n = _chars(context, 80)
         for lev, txt, objs in issues[:6]:
+            if txt.startswith("Ride"):
+                continue  # shown above with its button
             lines = _wrap(txt, n)
             r = box.row(align=True)
             col = r.column(align=True)
@@ -3504,7 +3667,7 @@ if bpy is not None:
         return None
 
     CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_measure_length,
-               BIRDAERO_OT_check_model, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
+               BIRDAERO_OT_check_model, BIRDAERO_OT_level_car, BIRDAERO_OT_unlevel_car, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
                BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_insight, BIRDAERO_PT_compare, BIRDAERO_PT_history,
                BIRDAERO_PT_visuals)
 

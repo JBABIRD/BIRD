@@ -26,7 +26,7 @@ import numpy as np
 FX_REPO = "https://github.com/ProjectPhysX/FluidX3D"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETUP_TEMPLATE = os.path.join(HERE, "fluidx3d", "birdaero_setup.cpp")
-SETUP_VERSION = "5"
+SETUP_VERSION = "6"
 
 NU_AIR = 1.48e-5
 RHO_AIR = 1.225
@@ -140,6 +140,7 @@ def clone(fx_dir, log=print):
     return True
 
 
+ROAD_STILL_M = 0.08  # m: the road stands still where the body is this close to it (tyre contact patches)
 DEFINES_ON = ['D3Q19', 'SRT', 'FORCE_FIELD', 'EQUILIBRIUM_BOUNDARIES', 'MOVING_BOUNDARIES', 'SUBGRID']
 DEFINES_OFF = ['D2Q9', 'D3Q15', 'D3Q27', 'TRT', 'BENCHMARK', 'VOLUME_FORCE', 'SURFACE', 'TEMPERATURE', 'PARTICLES',
                'INTERACTIVE_GRAPHICS', 'INTERACTIVE_GRAPHICS_ASCII', 'GRAPHICS']
@@ -291,6 +292,10 @@ class Plan:
         self.up_m = t['up'] * Lm
         self.gap_m = gap_m
         self.ground = ground
+        # moving road: the road stands still only where the body is within this many cells of it (the tyre contact
+        # patches). v0.8.0: before, it stood still under the whole footprint, which let a stagnant layer grow under
+        # low cars (Octavia, Elroq) and kept their drag drifting for the whole run
+        self.road_still = max(2, int(round(ROAD_STILL_M / self.dx)))
         self.speed = speed_kmh / 3.6
         self.re = self.speed * Lm / NU_AIR
         self.lbm_u = LBM_U
@@ -439,7 +444,8 @@ def write_case(fx_dir, case_dir, plan, tris_fx, geometry=None):
              "dir=" + d, "nx=%d" % plan.D, "ny=%d" % plan.W, "nz=%d" % plan.H,
              "lbm_u=%.9g" % plan.lbm_u, "lbm_nu=%.9g" % plan.lbm_nu,
              "steps=%d" % plan.steps, "avg_start=%d" % plan.avg_start, "avg_every=%d" % plan.avg_every,
-             "report_every=%d" % plan.report_every, "ground=%d" % ground, "ds=%d" % plan.ds]
+             "report_every=%d" % plan.report_every, "ground=%d" % ground, "ds=%d" % plan.ds,
+             "road_still=%d" % getattr(plan, 'road_still', 3)]
     os.makedirs(os.path.join(fx_dir, 'bin'), exist_ok=True)
     with open(os.path.join(fx_dir, 'bin', 'birdaero_case.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
@@ -564,6 +570,37 @@ def coefficient_stats(forces, plan, frontal_cells, start=None):
     half = len(C) // 2
     drift = abs(C[half:, 0].mean() - C[:half, 0].mean()) / max(0.05, abs(m[0])) if half >= 2 else 0.0
     return {'cd': m[0], 'cl': m[1], 'cs': m[2], 'se': se, 'n': len(C), 'drift': drift}
+
+
+def read_surface_force(case_dir):
+    """Time-averaged force on every surface cell of the body (v0.8.0 setup). Returns (pos, F) in tunnel axes
+    [flow, up, across] - pos in full-resolution grid cells (cell centres), F in lattice units (drag = +flow) - or None."""
+    path = os.path.join(case_dir, 'surface_force.bin')
+    if not os.path.exists(path):
+        return None
+    with open(path, 'rb') as f:
+        magic, n, ns = struct.unpack('<3I', f.read(12))
+        if magic != 0x43524653 or n == 0:
+            return None
+        xyz = np.frombuffer(f.read(n * 6), dtype='<u2').reshape(n, 3).astype(np.float32)
+        F = np.frombuffer(f.read(n * 12), dtype='<f4').reshape(n, 3)
+    # FX (x across, y flow, z up) -> tunnel (flow, up, across); cell centres, as tunnel_to_fx() maps p -> p - 0.5
+    pos = np.stack([xyz[:, 1], xyz[:, 2], xyz[:, 0]], axis=1) + 0.5
+    Ft = np.stack([F[:, 1], F[:, 2], F[:, 0]], axis=1).astype(np.float32)
+    return pos, Ft
+
+
+def read_slice_forces(case_dir):
+    """Drag per flow slice for every averaging sample: (samples, bins) in lattice units and the bin width (cells)."""
+    path = os.path.join(case_dir, 'force_slices.bin')
+    if not os.path.exists(path):
+        return None, 0
+    with open(path, 'rb') as f:
+        magic, nb, bw, ns = struct.unpack('<4I', f.read(16))
+        if magic != 0x54434C53 or ns == 0:
+            return None, 0
+        a = np.frombuffer(f.read(nb * ns * 4), dtype='<f4').reshape(ns, nb)
+    return a.copy(), int(bw)
 
 
 def read_info(case_dir):

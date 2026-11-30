@@ -3,3 +3,4 @@ __pycache__/
 *.zip
 *.blend1
 tests/data/
+!releases/*.zip

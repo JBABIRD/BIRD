@@ -19,54 +19,70 @@ installed by the user in WSL2 (steps in the add-on README).
 
 ## Validation (FluidX3D engine, Fine quality)
 
-**Real cars** (game/Sketchfab models, moving road, Car calibration, v0.7.2, checked again on 29 Nov 2026 with a
-cleaned set of models; 140 km/h, the first four at 100 km/h – Cd was the same at both speeds), against the
-manufacturers' published values:
+**Real cars** (game/Sketchfab models, moving road, Car calibration v0.7.2, checked again on 30 Nov 2026 with a
+cleaned and extended set of models; 140 km/h, the first four at 100 km/h – Cd was the same at both speeds), against
+the manufacturers' published values:
 
 | Model | Electric car / Combustion type | BIRDaero Cd | Published | Error |
 |---|---|---|---|---|
 | Porsche Taycan | ✓ | 0.241 | 0.22 | +10 % |
 | Zeekr 7X 2025 | ✓ | 0.265 | 0.247 | +7 % |
 | VW ID.4 2021 | ✓ | 0.265 | 0.28 | −5 % |
-| Hyundai Kona Electric 2024 | ✓ | 0.270 | 0.27 | 0 % |
-| Hyundai Ioniq 6 2025 | ✓ | 0.226 | 0.21 | +7 % |
-| Škoda Elroq 2025 | ✓ | 0.275 | 0.26 (0.261–0.281) | +6 % |
-| Polestar 4 2026 | ✓ | 0.245 | 0.269 | −9 % |
+| Hyundai Kona Electric 2024 | ✓ | 0.273 | 0.27 | +1 % |
+| Hyundai Ioniq 6 2025 | ✓ | 0.226 | 0.21 | +8 % |
+| Hyundai Ioniq 9 2026 | ✓ | 0.262 | 0.269 | −3 % |
+| Škoda Elroq 2025 | ✓ | 0.252 | 0.26 | −3 % |
+| Škoda Peaq 2026 | ✓ | 0.263 | 0.249 | +6 % |
+| VW ID.3 2024 | ✓ | 0.248 | 0.263 | −6 % |
+| Polestar 4 2026 | ✓ | 0.257 | 0.269 | −5 % |
 | Polestar 3 2027 | ✓ | 0.282 | 0.29 | −3 % |
-| Polestar 2 2020 | ✓ | 0.255 | 0.278 | −8 % |
+| Polestar 2 2020 | ✓ | 0.254 | 0.278 | −9 % |
 | Geely E2 2026 | ✓ | 0.281 | 0.29 (evkx, not Geely) | −3 % |
+| Avatr 12 | ✓ | 0.241 | 0.217 (low-drag wheels; 0.233 sport wheels) | +11 % |
+| Avatr 07 | ✓ | 0.264 | 0.259 | +2 % |
+| Denza Z9 GT | ✓ | 0.247 | 0.23 (evkx) | +8 % |
+| Maextro S800 2025 | ✓ | 0.241 | 0.219 | +10 % |
 | Lexus ES 300h | – Efficient (+0.02) | 0.246 | 0.26 | −5 % |
-| Škoda Octavia 2024 | – Efficient (+0.02) | 0.246 | 0.24 (from) | +3 % |
-| Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.253 | 0.26 (from) | −3 % |
-| Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.275 | 0.282 (0.281–0.309) | −3 % |
-| VW Arteon 2022 | – Efficient (+0.02) | 0.244 | 0.265 | −8 % |
+| Škoda Octavia 2024 | – Efficient (+0.02) | 0.252 | 0.24 (from) | +5 % |
+| Škoda Octavia Combi 2024 | – Efficient (+0.02) | 0.256 | 0.26 (from) | −2 % |
+| Škoda Kodiaq 2024 | – Efficient (+0.02) | 0.288 | 0.282 (0.281–0.309) | +2 % |
+| VW Arteon 2022 | – Efficient (+0.02) | 0.241 | 0.265 | −9 % |
 | AITO M9 2026 (EREV) | – Efficient (+0.02) | 0.283 | 0.26 | +9 % |
 | Cupra Formentor 2021 | – Standard (+0.05) | 0.305 | 0.33 (review, not Cupra) | −8 % |
 | Range Rover Velar 2018 | – Sport (+0.08) | 0.344 | 0.32 (best) – 0.36 (V6) | +1 % |
 | Range Rover L405 | – Sport (+0.08) | 0.354 | 0.34 – 0.35 | +3 % |
 | BMW M4 G82 2021 | – Sport (+0.08) | 0.315 | 0.34 | −7 % |
 | Mercedes-AMG G63 2020 | – Sport (+0.08) | 0.379 | 0.55 | −31 % |
-| Hyundai Ioniq 9 2026 | ✓ | 0.298 | 0.269 (rear-left door open in the model) | – |
 | Lucid Air Sapphire 2024 | ✓ | 0.245 | 0.197 (Lucid Air; Sapphire not published) | – |
 | Honda Civic RS 2024 | – Standard (+0.05) | 0.292 | not published | – |
 | Honda Prelude 2026 | – Efficient (+0.02) | 0.263 | not published | – |
 | Honda Vezel RS (HR-V) | – Efficient (+0.02) | 0.291 | not published | – |
 | Geely Monjaro EM-i 2026 | – Efficient (+0.02) | 0.286 | not published | – |
 
-21 cars with a published value: average error 6.6 %; without the G63, 5.4 % (worst 10 %). Electric cars 5.9 %,
-combustion cars 4.9 % (without the G63). The Arteon, AITO M9 and Geely E2 were not used to set the calibration and
-came within 3–9 %. Game models have a closed front and a smooth floor: right for an electric car, but a combustion car
-also has radiator airflow and an exhaust, suspension and tank under the floor, so the add-on asks for the
-*Combustion* type: **Efficient** +0.02 (radiator shutters, covered underbody: Octavia, Kodiaq, Arteon, Lexus ES,
-AITO M9; measured 0.023), **Standard** +0.05 and **Sport / off-road** +0.08 (BMW M4, Range Rovers; 0.084).
+28 cars with a published value: average error 6.4 %; without the G63, 5.5 % (worst 11 %, no bias: +0.5 % on
+average). Electric cars 5.7 %, combustion cars 5.1 % (without the G63). A refit on all 27 would change the electric
+scale by −1.4 % (± 1.6 %) and the Efficient offset not at all (0.020), so the v0.7.2 calibration stays. The cars below
+Cd 0.23 (Taycan, Ioniq 6, Avatr 12, Maextro S800, Denza Z9 GT) all come out 7–11 % high: very low drag is
+over-estimated by about 0.02. Game models have a closed front and a smooth floor: right for an electric car, but a
+combustion car also has radiator airflow and an exhaust, suspension and tank under the floor, so the add-on asks for
+the *Combustion* type: **Efficient** +0.02 (radiator shutters, covered underbody: Octavia, Kodiaq, Arteon, Lexus ES,
+AITO M9; measured 0.020), **Standard** +0.05 and **Sport / off-road** +0.08 (BMW M4, Range Rovers; 0.084).
+
+**Moving road fix (v0.8.0).** Up to v0.7.2 the road stood still under the car's whole footprint. Under low cars a
+stagnant layer then grew under the front for the whole run, and the drag never settled: the Octavia drifted by 84 %
+during averaging and the Elroq by more than 30 %. Now the road stands still only at the tyre contact patches (where
+the body is within 8 cm of it). The Octavia settles (6 %) and the Elroq too (4 %). Cars that had settled before
+change by about 1 % (Octavia Combi 0.4336 → 0.4388 raw), so the calibration is unchanged. BIRDaero now warns when a
+run has not settled (more than 10 % drift).
 
 **Limit: brick-shaped off-roaders.** The Mercedes-AMG G63 (published 0.55) comes out at 0.38, 31 % low: BIRDaero sees
 far less difference between a box and a streamlined car than there really is. Treat results for G-Class, Defender or
 Wrangler-type shapes as too low.
 
 **Check the model first.** Imported models with door animations can sit with a door open or a tailgate part floating
-(the Ioniq 9 model had its rear-left door ~24 cm open, the Polestar 4 model two tailgate parts 0.8 m above the roof;
-the Ioniq 9 was left out, the Polestar 4 run without those parts). Check the *Measured* width and height under Real Length before a run.
+(the Ioniq 9 model once had its rear-left door ~24 cm open, the Polestar 4 model two tailgate parts 0.8 m above the
+roof). v0.8.0 checks this before every run (*Check Model*): implausible size or proportions, floating parts, an open
+door and animated parts, each with a button that selects the parts.
 
 **Reference shapes with exactly known drag** (high-fidelity CFD of the same geometry, so the model's missing details
 play no part), November 2026:
@@ -83,8 +99,20 @@ play no part), November 2026:
   small with radiator shutters (Efficient) and large on sport and off-road cars.
 
 **Comparing variants:** BIRDaero ranks clearly different shapes correctly, but the calibrated difference between two
-variants is only about half the real one (the raw-Cd difference is the better estimate), and differences under ~5 %
-(the SHIFT-SUV variants) are below what it can resolve.
+variants is only about half the real one (the raw-Cd difference is the better estimate, so *Variant Compare* reports
+that), and differences under ~5 % (the SHIFT-SUV variants) are below what it can resolve. On its own grid the
+Octavia Combi read 0.4388 raw; on the same grid as the Octavia it read 0.4316. Placing the car on the grid alone
+moves the result by ~1.5 %, which is why *Variant Compare* locks the grid. The two came out identical there
+(0.4315 vs 0.4316, ± 0.002), although Škoda quotes 0.24 vs 0.26. The estate traded less drag on the roof for more at
+the tail, but the totals did not move: a small rear change like this is below BIRDaero's resolution.
+
+### New in v0.8.0
+* **Check Model** before every run: size and proportions, floating parts, open doors, animated parts.
+* **Where the Drag Comes From**: drag map on the car, build-up curve, hot spots, drag by area against typical shares,
+  and suggestions for the areas well above typical.
+* **Variant Compare**: two designs on exactly the same grid; difference in counts ± uncertainty, Δ Cd·A, kW and
+  kWh/100 km at 130 km/h, and which areas changed.
+* **Moving road fix** and a **not converged** warning (see above).
 
 ## Screenshots
 

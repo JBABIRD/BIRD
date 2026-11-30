@@ -119,6 +119,26 @@ void main_setup() { // BIRDaero wind tunnel; required extensions in defines.hpp:
 	uint samples = 0u;
 	vector<double> slice_F(3ull*Ny, 0.0); // time-averaged force on the body per flow slice (diagnostics)
 	vector<uint> slice_n(Ny, 0u);
+	// surface cells of the body (solid with at least one fluid neighbour): time-averaged force per cell, exported for the
+	// drag build-up curve, drag by area and the drag map on the car (v0.8.0)
+	vector<ulong> surf;
+	{
+		vector<uchar> is_surf(lbm.get_N(), 0u);
+		parallel_for(lbm.get_N(), [&](ulong n) {
+			if(lbm.flags[n]!=(TYPE_S|TYPE_X)) return;
+			uint x=0u, y=0u, z=0u; lbm.coordinates(n, x, y, z);
+			const int d[6][3] = { {1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1} };
+			for(uint k=0u; k<6u; k++) {
+				const int a=(int)x+d[k][0], b=(int)y+d[k][1], c=(int)z+d[k][2];
+				if(a<0||b<0||c<0||a>=(int)Nx||b>=(int)Ny||c>=(int)Nz) continue;
+				if(!(lbm.flags[(ulong)a+((ulong)b+(ulong)c*(ulong)Ny)*(ulong)Nx]&TYPE_S)) { is_surf[n] = 1u; return; }
+			}
+		});
+		for(ulong n=0ull; n<lbm.get_N(); n++) if(is_surf[n]) surf.push_back(n);
+	}
+	vector<double> surf_F(3ull*surf.size(), 0.0);
+	const uint slice_bin = 4u, nbins = (Ny+slice_bin-1u)/slice_bin; // drag per flow slice over time (convergence check)
+	vector<float> slice_t; // [sample][bin]
 
 	{
 		std::ofstream info(dir+"info.txt");
@@ -167,6 +187,16 @@ void main_setup() { // BIRDaero wind tunnel; required extensions in defines.hpp:
 				acc[4ull*b] += sx*inv; acc[4ull*b+1ull] += sy*inv; acc[4ull*b+2ull] += sz*inv; acc[4ull*b+3ull] += sr*inv;
 			});
 			for(size_t i=0u; i<probe_cell.size(); i++) if(probe_cell[i]!=max_ulong) probe_acc[i] += lbm.rho[probe_cell[i]];
+			if(!surf.empty()) { // force field is current: this is an odd step right after object_force()
+				lbm.F.read_from_device();
+				parallel_for((ulong)surf.size(), [&](ulong i) {
+					const ulong n = surf[i];
+					surf_F[3ull*i] += lbm.F.x[n]; surf_F[3ull*i+1ull] += lbm.F.y[n]; surf_F[3ull*i+2ull] += lbm.F.z[n];
+				});
+				vector<double> bins(nbins, 0.0);
+				for(size_t i=0u; i<surf.size(); i++) bins[(uint)((surf[i]/(ulong)Nx)%(ulong)Ny)/slice_bin] += lbm.F.y[surf[i]];
+				for(uint k=0u; k<nbins; k++) slice_t.push_back((float)bins[k]);
+			}
 			if(debug) {
 				parallel_for(Ny, [&](uint y) {
 					double sum = 0.0;
@@ -226,6 +256,25 @@ void main_setup() { // BIRDaero wind tunnel; required extensions in defines.hpp:
 		vector<uchar> solid(NB);
 		parallel_for(NB, [&](ulong b) { solid[b] = (uchar)(fluid_count[b]*2u<ds*ds*ds ? 1u : 0u); });
 		out.write((const char*)solid.data(), (std::streamsize)solid.size());
+	}
+	if(!surf.empty()&&!slice_t.empty()) {
+		const uint ns = (uint)(slice_t.size()/nbins), nsurf = (uint)surf.size();
+		std::ofstream out(dir+"surface_force.bin", std::ios::binary); // "SFRC", count, samples, then x,y,z (uint16) + F (float)
+		const uint header[3] = { 0x43524653u, nsurf, ns };
+		out.write((const char*)header, sizeof(header));
+		vector<unsigned short> xyz(3ull*nsurf); vector<float> f(3ull*nsurf);
+		const double inv = 1.0/(double)ns;
+		parallel_for((ulong)nsurf, [&](ulong i) {
+			uint x=0u, y=0u, z=0u; lbm.coordinates(surf[i], x, y, z);
+			xyz[3ull*i] = (unsigned short)x; xyz[3ull*i+1ull] = (unsigned short)y; xyz[3ull*i+2ull] = (unsigned short)z;
+			for(uint c=0u; c<3u; c++) f[3ull*i+c] = (float)(surf_F[3ull*i+c]*inv);
+		});
+		out.write((const char*)xyz.data(), (std::streamsize)(xyz.size()*sizeof(unsigned short)));
+		out.write((const char*)f.data(), (std::streamsize)(f.size()*sizeof(float)));
+		std::ofstream sfile(dir+"force_slices.bin", std::ios::binary); // "SLCT", bins, bin width, samples, then [sample][bin]
+		const uint h2[4] = { 0x54434C53u, nbins, slice_bin, ns };
+		sfile.write((const char*)h2, sizeof(h2));
+		sfile.write((const char*)slice_t.data(), (std::streamsize)(slice_t.size()*sizeof(float)));
 	}
 	{
 		std::ofstream out(dir+"probes_out.bin", std::ios::binary);

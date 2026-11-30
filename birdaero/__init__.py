@@ -36,7 +36,7 @@ if bpy is not None:
     import re
     import os
     import subprocess
-    from . import lbm, voxel, fields, fx_backend, of_backend
+    from . import lbm, voxel, fields, fx_backend, of_backend, aero, modelcheck
 
     COLL_NAME = "BIRDaero"
     OUTPUT_NAMES = ("BIRDaero Tunnel", "BIRDaero Streamlines", "BIRDaero Slice", "BIRDaero Wheels")
@@ -246,8 +246,8 @@ if bpy is not None:
             ('STANDARD', "Standard", "About 3% blockage for a car"),
             ('LARGE', "Large", "Least wall effect, fewer cells on the model")], default='STANDARD')
         ground: EnumProperty(name="Ground", items=[
-            ('MOVING', "Moving Road", "Floor moves at the wind speed like a road, except under the model's footprint "
-                                      "(rigid models can't roll their wheels; a road sliding under a still body is unstable)"),
+            ('MOVING', "Moving Road", "Floor moves at the wind speed like a road, except right at the tyre contact patches "
+                                      "(rigid models can't roll their wheels)"),
             ('FIXED', "Fixed Floor", "Floor stands still, like a simple wind tunnel"),
             ('NONE', "No Floor", "Model floats in free air (aircraft, helmets, drones)")], default='MOVING')
         gap: FloatProperty(name="Ride Gap", default=0.0, min=0.0, unit='LENGTH',
@@ -366,6 +366,25 @@ if bpy is not None:
         case_dir: StringProperty(default="")
         result_file: StringProperty(default="")
         cal_v: IntProperty(default=0)  # version of the stored calibration factor (0 = before v0.6.3, 3 = v0.6.3-v0.7.0, 4 = v0.7.1+)
+        car_view: EnumProperty(name="On the car", default='PRESSURE', update=lambda self, ctx: _switch_car_view(self),
+                               items=[('PRESSURE', "Pressure", "Surface pressure (Cp): red = high pressure, blue = suction"),
+                                      ('DRAG', "Drag map", "Where the surface costs drag (red) or pulls the car forward "
+                                                           "(blue): the force on every surface cell, smoothed")])
+        show_curve: BoolProperty(name="Drag build-up", default=True, update=lambda self, ctx: _redraw_views(),
+                                 description="Show the drag build-up curve from the nose to the tail in the viewport")
+        show_spots: BoolProperty(name="Hot spots", default=True, update=lambda self, ctx: _redraw_views(),
+                                 description="Mark the places that cost the most drag in the viewport")
+        insight: StringProperty(options={'HIDDEN'})       # JSON: drag analysis of the last run (areas, curve, spots)
+        check_before_run: BoolProperty(name="Check before run", default=True,
+                                       description="Check the model for open doors, floating parts and wrong scale "
+                                                   "before every run")
+        check_result: StringProperty(options={'HIDDEN'})  # JSON: last model check
+        cmp_a: PointerProperty(type=bpy.types.Collection, name="Baseline (A)",
+                               description="Collection with the baseline design")
+        cmp_b: PointerProperty(type=bpy.types.Collection, name="Variant (B)",
+                               description="Collection with the variant to compare (same place in the scene)")
+        compare: StringProperty(options={'HIDDEN'})       # JSON: last variant comparison
+        cmp_state: StringProperty(default="")
         show_planes: BoolProperty(name="Planes", default=True,
                                   description="Show or hide all planes added by clicking on the model (viewport and render)",
                                   update=lambda self, ctx: _update_planes_visibility(self))
@@ -889,6 +908,29 @@ if bpy is not None:
         D, H, W = solid.shape
         meta['dims'] = (W, H, D)
         meta['box'] = _solid_box(solid)
+        meta['M_full'] = np.array(RUN['meta']['M'])  # world -> full-resolution tunnel grid
+        aero_res = None
+        surf = None
+        try:
+            sf = fx_backend.read_surface_force(RUN['job']['case_dir'])
+            if sf is not None:
+                pos, Fc = sf
+                cal = meta.get('cal') or 0.0
+                aero_res = aero.analyse(pos, Fc, meta.get('frontal', 1), meta['u0'], meta['m_per_cell'],
+                                        cal=cal if cal > 0 else 1.0)
+                Minv = np.linalg.inv(meta['M_full'])
+                to_w = lambda g: np.asarray(g, dtype=np.float64) @ Minv[:3, :3].T + Minv[:3, 3]
+                for sp in aero_res['spots']:
+                    sp['world'] = to_w(np.array(sp['pos'])).tolist()
+                q = 0.5 * meta['u0'] ** 2 * max(1, meta.get('frontal', 1))
+                surf = dict(grid=pos.astype(np.float32), cd=(Fc[:, 0] / q).astype(np.float32))
+            sl, bw = fx_backend.read_slice_forces(RUN['job']['case_dir'])
+            if sl is not None and aero_res is not None:
+                aero_res['slice_bw'] = bw
+                aero_res['slices'] = sl.astype(np.float32)
+        except Exception:
+            import traceback
+            traceback.print_exc()
         cp = {}
         rho = payload['rho']
         if rho is not None:
@@ -898,7 +940,7 @@ if bpy is not None:
             for name, n in meta['counts']:
                 cp[name] = vals[k:k + n]
                 k += n
-        return dict(field=fld, solid=solid, meta=meta, targets=RUN['targets'], cp=cp)
+        return dict(field=fld, solid=solid, meta=meta, targets=RUN['targets'], cp=cp, aero=aero_res, surf=surf)
 
     def _cpu_finalize():
         tun = RUN['tunnel']
@@ -1040,6 +1082,7 @@ if bpy is not None:
             if payload:
                 _publish_numbers(st, info.get('result'), LAST['meta'])
                 _record_history(st, LAST['meta'], fin)
+                _publish_insight(st, LAST.get('aero'), LAST['meta'].get('case', ''))
                 try:
                     _save_last(st)
                 except Exception:
@@ -1180,6 +1223,325 @@ if bpy is not None:
         except Exception:
             pass
 
+    # ------------------------------------------------------------------ drag map, insight overlay (v0.8.0)
+    DRAG_MAT = "BIRDaero Drag"
+    DIVERGE = [(40, 70, 200), (140, 170, 240), (236, 236, 236), (245, 160, 120), (210, 40, 30)]
+    INSIGHT_CACHE = {}
+
+    def _build_drag_material(mat):
+        """Relative drag per vertex (attribute 'birdaero_drag', -1..1): blue = pulls forward, red = costs drag."""
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new('ShaderNodeOutputMaterial'); out.location = (900, 0)
+        bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled'); bsdf.location = (550, 0)
+        bsdf.inputs['Roughness'].default_value = 0.45
+        bsdf.inputs['Emission Strength'].default_value = 0.35
+        at = nt.nodes.new('ShaderNodeAttribute'); at.location = (-650, 80)
+        at.attribute_type = 'GEOMETRY'; at.attribute_name = 'birdaero_drag'; at.label = "Drag"
+        ok = nt.nodes.new('ShaderNodeAttribute'); ok.location = (-650, -220)
+        ok.attribute_type = 'GEOMETRY'; ok.attribute_name = 'birdaero_drag_valid'
+        mr = nt.nodes.new('ShaderNodeMapRange'); mr.location = (-400, 80)
+        mr.clamp = True
+        mr.inputs['From Min'].default_value = -1.0
+        mr.inputs['From Max'].default_value = 1.0
+        cr = nt.nodes.new('ShaderNodeValToRGB'); cr.location = (-180, 80)
+        _set_ramp(cr.color_ramp, DIVERGE)
+        mix = nt.nodes.new('ShaderNodeMix'); mix.location = (200, 0)
+        mix.data_type = 'RGBA'
+        a = next(i for i in mix.inputs if i.identifier == 'A_Color')
+        b = next(i for i in mix.inputs if i.identifier == 'B_Color')
+        a.default_value = (0.35, 0.35, 0.35, 1.0)
+        res = next(o for o in mix.outputs if o.identifier == 'Result_Color')
+        nt.links.new(at.outputs['Fac'], mr.inputs['Value'])
+        nt.links.new(mr.outputs['Result'], cr.inputs['Fac'])
+        nt.links.new(ok.outputs['Fac'], mix.inputs['Factor'])
+        nt.links.new(cr.outputs['Color'], b)
+        nt.links.new(res, bsdf.inputs['Base Color'])
+        nt.links.new(res, bsdf.inputs['Emission Color'])
+        nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
+
+    def _paint_drag(objs, surf, M_full):
+        """Drag contribution of the nearest surface cells at every vertex, smoothed over ~3 cells and scaled to -1..1
+        by the 98th percentile, as attribute 'birdaero_drag' (+ colour attribute 'BIRDaero Drag')."""
+        g = np.asarray(surf['grid'], dtype=np.float64)
+        v = np.asarray(surf['cd'], dtype=np.float64)
+        lo = np.floor(g.min(0)).astype(np.int64) - 4
+        idx = np.floor(g).astype(np.int64) - lo
+        shape = idx.max(0) + 5
+        S = np.zeros(shape, dtype=np.float64)
+        C = np.zeros(shape, dtype=np.float64)
+        np.add.at(S, (idx[:, 0], idx[:, 1], idx[:, 2]), v)
+        np.add.at(C, (idx[:, 0], idx[:, 1], idx[:, 2]), 1.0)
+
+        def blur(a, r):
+            for ax in range(3):
+                b = a.copy()
+                for k in range(1, r + 1):
+                    b += np.roll(a, k, axis=ax) + np.roll(a, -k, axis=ax)
+                a = b
+            return a
+        S1, C1 = blur(S, 1), blur(C, 1)
+        S2, C2 = blur(S, 3), blur(C, 3)
+        per_obj = []
+        allv = []
+        for obj in objs:
+            me = obj.data
+            nv = len(me.vertices)
+            if nv == 0:
+                per_obj.append(None)
+                continue
+            co = np.empty(nv * 3, dtype=np.float64)
+            me.vertices.foreach_get('co', co)
+            mw = np.array(obj.matrix_world)
+            w = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+            gv = w @ M_full[:3, :3].T + M_full[:3, 3]
+            k = np.floor(gv).astype(np.int64) - lo
+            inside = np.all((k >= 0) & (k < shape), axis=1)
+            val = np.full(nv, np.nan)
+            ki = k[inside]
+            s1, c1 = S1[ki[:, 0], ki[:, 1], ki[:, 2]], C1[ki[:, 0], ki[:, 1], ki[:, 2]]
+            s2, c2 = S2[ki[:, 0], ki[:, 1], ki[:, 2]], C2[ki[:, 0], ki[:, 1], ki[:, 2]]
+            vv = np.where(c1 > 0, s1 / np.maximum(c1, 1), np.where(c2 > 0, s2 / np.maximum(c2, 1), np.nan))
+            val[inside] = vv
+            per_obj.append(val)
+            allv.append(val[np.isfinite(val)])
+        allv = np.concatenate(allv) if allv else np.zeros(1)
+        scale = float(np.percentile(np.abs(allv), 98.0)) if allv.size else 1.0
+        scale = scale if scale > 0 else 1.0
+        for obj, val in zip(objs, per_obj):
+            if val is None:
+                continue
+            me = obj.data
+            nv = len(me.vertices)
+            bad = ~np.isfinite(val)
+            rel = np.clip(np.nan_to_num(val) / scale, -1.0, 1.0)
+            col = fields.srgb_to_linear(fields.ramp((rel + 1.0) / 2.0, DIVERGE))
+            col[bad] = 0.35
+            name = 'BIRDaero Drag'
+            if name in me.color_attributes:
+                me.color_attributes.remove(me.color_attributes[name])
+            ca = me.color_attributes.new(name, 'FLOAT_COLOR', 'POINT')
+            ca.data.foreach_set('color', np.concatenate([col, np.ones((nv, 1))], axis=1).astype(np.float32).ravel())
+            for an, data in (('birdaero_drag', rel), ('birdaero_drag_valid', (~bad).astype(np.float64))):
+                if an in me.attributes:
+                    me.attributes.remove(me.attributes[an])
+                me.attributes.new(an, 'FLOAT', 'POINT').data.foreach_set('value', data.astype(np.float32))
+            me.update()
+
+    def _set_active_colours(objs, view):
+        name = 'BIRDaero Drag' if view == 'DRAG' else 'BIRDaero Cp'
+        for obj in objs:
+            if obj is None or obj.type != 'MESH':
+                continue
+            ca = obj.data.color_attributes.get(name)
+            if ca is not None:
+                obj.data.color_attributes.active_color = ca
+
+    def _switch_car_view(st):
+        """Switch the measured models between pressure and drag map colours (material and Solid view colours)."""
+        try:
+            scene = bpy.context.scene
+            objs = _pressure_objects(scene)
+            if st.car_view == 'DRAG':
+                objs = [o for o in objs if 'birdaero_drag' in o.data.attributes]
+            _set_active_colours(objs, st.car_view)
+            if objs and any('birdaero_materials' in o for o in objs):
+                _apply_pressure_material(st, objs, None, DRAG_MAT if st.car_view == 'DRAG' else PRESSURE_MAT)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        _redraw_views()
+
+    def _publish_insight(st, an, case):
+        """Keep a compact copy of the drag analysis in the scene (survives saving the .blend)."""
+        if not an:
+            st.insight = ""
+            return
+        keep = dict(case=case, zones=an['zones'], spots=an['spots'], cal=an['cal'], total_raw=an['total_raw'],
+                    xmin=an['geom']['xmin'], xmax=an['geom']['xmax'], dx=an.get('dx', 0.0),
+                    curve_x=[round(v, 4) for v in an['curve_x']], curve=[round(v, 5) for v in an['curve']],
+                    electric=bool(st.electric_car))
+        if an.get('slices') is not None:
+            sl = np.asarray(an['slices'], dtype=np.float64)
+            if len(sl) >= 4:  # where the drag still changed during averaging: last quarter minus first quarter
+                n4 = max(1, len(sl) // 4)
+                d = sl[-n4:].mean(0) - sl[:n4].mean(0)
+                q = max(1e-12, abs(sl.mean(0).sum()))
+                keep['drift_bins'] = (d / q).round(4).tolist()
+                keep['slice_bw'] = int(an.get('slice_bw', 4))
+        st.insight = json.dumps(keep)
+
+    def _drift_where(ins):
+        """Where along the car the drag changed most during averaging, in words (or '')."""
+        bins, bw, dx = ins.get('drift_bins'), ins.get('slice_bw', 4), ins.get('dx', 0.0)
+        if not bins or not dx:
+            return ""
+        k = int(np.argmax(np.abs(bins)))
+        x = (k + 0.5) * bw  # tunnel cells along the flow
+        if x < ins['xmin']:
+            return "ahead of the nose"
+        if x > ins['xmax']:
+            return "at the tail"
+        return "about %.1f m behind the nose" % ((x - ins['xmin']) * dx)
+
+    def _insight(st):
+        raw = st.insight
+        if not raw:
+            return None
+        hit = INSIGHT_CACHE.get('raw')
+        if hit is not None and hit[0] == raw:
+            return hit[1]
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            d = None
+        INSIGHT_CACHE['raw'] = (raw, d)
+        return d
+
+    def _compare_data(st):
+        raw = st.compare
+        if not raw:
+            return None
+        hit = INSIGHT_CACHE.get('cmp')
+        if hit is not None and hit[0] == raw:
+            return hit[1]
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            d = None
+        INSIGHT_CACHE['cmp'] = (raw, d)
+        return d
+
+    INSIGHT_HANDLE = []
+
+    def _draw_insight():
+        try:
+            _draw_insight_inner(bpy.context)
+        except Exception:
+            pass
+
+    def _draw_insight_inner(context):
+        import blf
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        from bpy_extras.view3d_utils import location_3d_to_region_2d
+        st = getattr(context.scene, 'birdaero', None)
+        sp = context.space_data
+        if st is None or sp is None or sp.type != 'VIEW_3D' or not sp.overlay.show_overlays:
+            return
+        ins = _insight(st)
+        if not ins or not st.has_result:
+            return
+        region, rv3d = context.region, context.region_data
+        s = context.preferences.system.ui_scale or 1.0
+        fid = 0
+        uni = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.blend_set('ALPHA')
+        blf.enable(fid, blf.SHADOW)
+        blf.shadow(fid, 3, 0.0, 0.0, 0.0, 0.9)
+        blf.shadow_offset(fid, 1, -1)
+
+        def poly(pts, col, kind='LINE_STRIP', width=1.0):
+            gpu.state.line_width_set(width)
+            uni.uniform_float("color", col)
+            batch_for_shader(uni, kind, {"pos": pts}).draw(uni)
+            gpu.state.line_width_set(1.0)
+
+        def rect(x, y, w, h, col):
+            b = batch_for_shader(uni, 'TRIS', {"pos": [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]},
+                                 indices=[(0, 1, 2), (0, 2, 3)])
+            uni.uniform_float("color", col)
+            b.draw(uni)
+        # hot spots
+        if st.show_spots and rv3d is not None:
+            blf.size(fid, 12 * s)
+            for i, spt in enumerate(ins.get('spots', [])[:5]):
+                w = spt.get('world')
+                if not w:
+                    continue
+                p2 = location_3d_to_region_2d(region, rv3d, w)
+                if p2 is None:
+                    continue
+                r = 11 * s
+                pts = [(p2.x + r * math.cos(a), p2.y + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 25)]
+                poly(pts, (1.0, 0.85, 0.1, 0.95), 'LINE_STRIP', 2.0)
+                blf.color(fid, 1.0, 0.9, 0.2, 1.0)
+                blf.position(fid, p2.x - 4 * s, p2.y - 5 * s, 0)
+                blf.draw(fid, str(i + 1))
+                blf.color(fid, 1.0, 1.0, 1.0, 1.0)
+                blf.position(fid, p2.x + r + 4 * s, p2.y - 5 * s, 0)
+                blf.draw(fid, "%s · %d%%" % (aero.ZONE_LABEL.get(spt.get('zone'), ''), round(spt.get('share', 0))))
+        # drag build-up curve (bottom left)
+        if st.show_curve and ins.get('curve'):
+            cmpd = _compare_data(st)
+            series = []
+            if cmpd and cmpd.get('A') and cmpd.get('B') and ins.get('case') in (cmpd['A'].get('case'), cmpd['B'].get('case')):
+                for key, col in (('A', (0.75, 0.75, 0.75, 0.9)), ('B', (1.0, 0.55, 0.15, 1.0))):
+                    c = cmpd[key]
+                    if c.get('curve'):
+                        series.append((c['curve_x'], c['curve'], col, "%s %s" % (key, c['case'][:24])))
+            if not series:
+                series = [(ins['curve_x'], ins['curve'], (1.0, 0.55, 0.15, 1.0), ins.get('case', '')[:30])]
+            W, H = 300 * s, 130 * s
+            x0, y0 = 20 * s, 40 * s
+            if region.width < W + 60 * s or region.height < H + 120 * s:
+                return
+            xmax = max(max(x) for x, _, _, _ in series) or 1.0
+            allc = [v for _, c, _, _ in series for v in c] + [0.0]
+            ymin, ymax = min(allc), max(allc)
+            if ymax - ymin < 1e-6:
+                ymax = ymin + 1e-3
+            pad = 0.08 * (ymax - ymin)
+            ymin, ymax = ymin - pad, ymax + pad
+            rect(x0 - 8 * s, y0 - 22 * s, W + 16 * s, H + 46 * s, (0.08, 0.08, 0.08, 0.62))
+            X = lambda v: x0 + W * v / xmax
+            Y = lambda v: y0 + H * (v - ymin) / (ymax - ymin)
+            poly([(x0, Y(0.0)), (x0 + W, Y(0.0))], (0.6, 0.6, 0.6, 0.6))
+            poly([(x0, y0), (x0, y0 + H)], (0.6, 0.6, 0.6, 0.6))
+            for xs, cs, col, _ in series:
+                poly([(X(a), Y(b)) for a, b in zip(xs, cs)], col, 'LINE_STRIP', 2.0)
+            blf.size(fid, 11 * s)
+            blf.color(fid, 0.95, 0.95, 0.95, 1.0)
+            blf.position(fid, x0, y0 + H + 8 * s, 0)
+            blf.draw(fid, "Drag build-up, nose \u2192 tail (Cd%s)" % (" calibrated" if ins.get('cal', 1) != 1 else ""))
+            blf.position(fid, x0, y0 - 16 * s, 0)
+            blf.draw(fid, "0 m")
+            lab = "%.1f m" % xmax
+            blf.position(fid, x0 + W - blf.dimensions(fid, lab)[0], y0 - 16 * s, 0)
+            blf.draw(fid, lab)
+            yy = y0 + H - 14 * s
+            for xs, cs, col, name in series:
+                blf.color(fid, col[0], col[1], col[2], 1.0)
+                blf.position(fid, x0 + 6 * s, yy, 0)
+                blf.draw(fid, "%s  %.3f" % (name, cs[-1]))
+                yy -= 14 * s
+        blf.disable(fid, blf.SHADOW)
+        gpu.state.blend_set('NONE')
+
+    # ------------------------------------------------------------------ model check
+    def _animated(obj):
+        """The object, or a parent it moves with, gets its pose from an action or an unmuted NLA track."""
+        o = obj
+        while o is not None:
+            ad = o.animation_data
+            if ad is not None and (ad.action is not None or any(not t.mute for t in ad.nla_tracks)):
+                return True
+            o = o.parent
+        return False
+
+    def _check_parts(context, st, objs, parts, R_full, mpu, typed=False):
+        """Run the model check on triangles already built for a run (or for the check button). mpu: metres per
+        scene unit; typed: the length was set by hand (Real Length), so the scale check is skipped."""
+        pts = []
+        for o, t in zip(objs, parts):
+            if len(t):
+                pts.append((o.name, np.asarray(t, dtype=np.float64).reshape(-1, 3) @ R_full.T * mpu))
+        anim = [o.name for o in objs if _animated(o)]
+        issues, dims = modelcheck.check(pts, length_typed=typed, animated=anim)
+        case = _case_name(objs, context.scene)
+        st.check_result = json.dumps(dict(case=case, issues=issues, dims=dims, time=time.strftime('%H:%M')))
+        return issues
+
     # ------------------------------------------------------------------ colour bar (viewport overlay)
     BAR_HANDLE = []
     SOLID_RANGE = (-1.5, 1.0)  # the fixed range of the 'BIRDaero Cp' colour attribute shown in Solid view
@@ -1197,6 +1559,13 @@ if bpy is not None:
         """(lo, hi, speed km/h or None) of what the viewport shows, or None when no pressure colours are shown."""
         sp = context.space_data
         if sp is None or sp.type != 'VIEW_3D' or not sp.overlay.show_overlays:
+            return None
+        if st.car_view == 'DRAG':
+            dm = bpy.data.materials.get(DRAG_MAT)
+            if sp.shading.type in ('MATERIAL', 'RENDERED') and dm is not None and dm.users > 0:
+                return -1.0, 1.0, None
+            if sp.shading.type == 'SOLID' and sp.shading.color_type == 'VERTEX' and st.has_result:
+                return -1.0, 1.0, None
             return None
         mat = bpy.data.materials.get(PRESSURE_MAT)
         speed = mat.get('speed_kmh') if mat is not None else None
@@ -1238,6 +1607,9 @@ if bpy is not None:
         blf.size(fid, fs)
         title = "Pressure (Cp)"
         top_w, bot_w = "high pressure", "suction"
+        stops = fields.RAIN
+        if st.car_view == 'DRAG':
+            title, top_w, bot_w, stops, speed = "Drag map (relative)", "costs drag", "pulls forward", DIVERGE, None
         pa = None
         if speed:
             q = 0.5 * lbm.RHO_AIR * (float(speed) / 3.6) ** 2
@@ -1286,7 +1658,7 @@ if bpy is not None:
         # the gradient (fields.RAIN holds sRGB values, as the overlay is drawn in display space)
         n = 64
         vals = np.linspace(0.0, 1.0, n + 1)
-        cols = fields.ramp(vals)
+        cols = fields.ramp(vals, stops)
         pos, col, idx = [], [], []
         for i in range(n + 1):
             yy = by0 + bar_h * vals[i]
@@ -1327,10 +1699,13 @@ if bpy is not None:
         blf.disable(fid, blf.SHADOW)
         gpu.state.blend_set('NONE')
 
-    def _apply_pressure_material(st, objs, speed=None):
-        """Put the pressure material on the measured objects through object-level material slots: the meshes'
-        own materials are not touched, and the previous slot setup is stored on the object for restoring."""
-        mat = _material(PRESSURE_MAT, _build_pressure_material)
+    def _apply_pressure_material(st, objs, speed=None, mat_name=None):
+        """Put the pressure (or drag map) material on the measured objects through object-level material slots: the
+        meshes' own materials are not touched, and the previous slot setup is stored on the object for restoring."""
+        if (mat_name or PRESSURE_MAT) == DRAG_MAT:
+            mat = _material(DRAG_MAT, _build_drag_material)
+        else:
+            mat = _material(PRESSURE_MAT, _build_pressure_material)
         if speed:
             mat['speed_kmh'] = float(speed)  # for the colour bar's Pa scale
         _update_cp_range(st)
@@ -1696,7 +2071,7 @@ if bpy is not None:
             _build_plane(scene, fld, solid, meta, d['axis'], d['k'], st.slice_mode, name=o.name)
 
     # ------------------------------------------------------------------ keeping the last result on disk
-    META_KEEP = ('M', 'R_full', 'dims', 'box', 'u0', 'speed', 'case', 'm_per_cell', 'frontal', 'counts', 'cal',
+    META_KEEP = ('M_full', 'M', 'R_full', 'dims', 'box', 'u0', 'speed', 'case', 'm_per_cell', 'frontal', 'counts', 'cal',
                  'cells_along', 'cross_cells')
 
     def _result_path(case):
@@ -1715,7 +2090,8 @@ if bpy is not None:
         data = dict(version=1, field=np.asarray(LAST['field'], dtype=np.float16),
                     solid=np.asarray(LAST['solid'], dtype=bool), meta=keep,
                     targets=list(LAST.get('targets', [])), cp={k: np.asarray(v, dtype=np.float32)
-                                                               for k, v in (LAST.get('cp') or {}).items()})
+                                                               for k, v in (LAST.get('cp') or {}).items()},
+                    aero=LAST.get('aero'), surf=LAST.get('surf'))
         tmp = path + '.tmp'
         with open(tmp, 'wb') as f:
             pickle.dump(data, f, protocol=4)
@@ -1737,7 +2113,8 @@ if bpy is not None:
             return False
         LAST.clear()
         LAST.update(field=data['field'].astype(np.float32), solid=data['solid'], meta=data['meta'],
-                    targets=data.get('targets', []), cp=data.get('cp') or {})
+                    targets=data.get('targets', []), cp=data.get('cp') or {}, aero=data.get('aero'),
+                    surf=data.get('surf'))
         return True
 
     def _paint_pressure(fld, solid, meta, objs, measured=None):
@@ -1831,8 +2208,11 @@ if bpy is not None:
             objs = [bpy.data.objects.get(n) for n in LAST.get('targets', [])]
             objs = [o for o in objs if o is not None and o.type == 'MESH']
             attempt("pressure", _paint_pressure, fld, solid, meta, objs, LAST.get('cp'))
+            if LAST.get('surf') is not None and meta.get('M_full') is not None:
+                attempt("drag map", _paint_drag, objs, LAST['surf'], meta['M_full'])
             if st.pressure_material:
-                attempt("pressure material", _apply_pressure_material, st, objs, meta.get('speed'))
+                attempt("pressure material", _apply_pressure_material, st, objs, meta.get('speed'),
+                        DRAG_MAT if st.car_view == 'DRAG' else PRESSURE_MAT)
         if errors:
             raise RuntimeError("; ".join(errors))
         if st.make_pressure:
@@ -1843,6 +2223,7 @@ if bpy is not None:
                         for sp in area.spaces:
                             if sp.type == 'VIEW_3D' and sp.shading.type == 'SOLID':
                                 sp.shading.color_type = 'VERTEX'
+            _set_active_colours(objs, st.car_view)
 
     # ------------------------------------------------------------------ operators
     class BIRDAERO_OT_run(bpy.types.Operator):
@@ -1855,11 +2236,18 @@ if bpy is not None:
             return not RUN and bool(_targets(context))
 
         def execute(self, context):
+            return _start_run(self, context, _targets(context))
+
+    def _start_run(self, context, objs, lock=None):
+        """Start a run on objs. lock (variant compare): dict(mn, mx, mpu) fixes the grid and the placement, so two
+        designs at the same place in the scene are voxelized on exactly the same cells."""
+        if True:
             st = context.scene.birdaero
-            objs = _targets(context)
-            _sync_length(context, st)  # the selection may have changed since the panel last drew
+            if lock is None:
+                _sync_length(context, st)  # the selection may have changed since the panel last drew
             dg = context.evaluated_depsgraph_get()
-            parts = [t for t in (_object_triangles(o, dg) for o in objs) if len(t)]
+            pairs = [(o, t) for o in objs for t in (_object_triangles(o, dg),) if len(t)]
+            parts = [t for _, t in pairs]
             if not parts:
                 self.report({'ERROR'}, "Selected meshes have no faces")
                 return {'CANCELLED'}
@@ -1869,6 +2257,20 @@ if bpy is not None:
             world_len = float(ext_axes[:, 0].max() - ext_axes[:, 0].min())
             unit = context.scene.unit_settings.scale_length or 1.0
             real_len = st.real_length * unit if st.real_length > 0 else world_len * unit
+            if lock is not None:
+                real_len = lock['mpu'] * world_len
+            check_note = ""
+            if st.check_before_run:
+                try:
+                    typed = abs(real_len - world_len * unit) > 0.005 * max(real_len, 1e-9)
+                    issues = _check_parts(context, st, [o for o, _ in pairs], parts, R_full, real_len / world_len,
+                                          typed)
+                    bad = [i for i in issues if i[0] == 'ERROR']
+                    if bad:
+                        check_note = "Model check: %s - see Model Check." % bad[0][1]
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
             st.has_result = False
             st.note = ""
             st.drift = 0.0
@@ -1880,14 +2282,17 @@ if bpy is not None:
             RUN.update(info={}, stop=False, scene=context.scene.name, targets=[o.name for o in objs],
                        case=_case_name(objs, context.scene))
             if st.engine == 'FLUIDX3D':
-                ok = self._start_fx(context, st, objs, parts, allT, R_full, real_len / world_len, unit)
+                ok = _RunMethods._start_fx(self, context, st, objs, parts, allT, R_full, real_len / world_len,
+                                               unit, lock)
             elif st.engine == 'OPENFOAM':
-                ok = self._start_of(context, st, objs, allT, R_full, real_len / world_len, unit)
+                ok = _RunMethods._start_of(self, context, st, objs, allT, R_full, real_len / world_len, unit)
             else:
-                ok = self._start_cpu(context, st, parts, allT, R_full, world_len, real_len)
+                ok = _RunMethods._start_cpu(self, context, st, parts, allT, R_full, world_len, real_len)
             if not ok:
                 RUN.clear()
                 return {'CANCELLED'}
+            if check_note:
+                st.note = (check_note + " " + st.note).strip()
             # show the tunnel right away so the placement can be checked (OpenFOAM: once the geometry is prepared)
             if st.show_tunnel and 'dims' in RUN['meta']:
                 _build_tunnel_box(context.scene, RUN['meta'])
@@ -1897,6 +2302,7 @@ if bpy is not None:
             bpy.app.timers.register(_poll_timer, first_interval=0.3)
             return {'FINISHED'}
 
+    class _RunMethods:
         def _start_cpu(self, context, st, parts, allT, R_full, world_len, real_len):
             W, H, D = lbm.RESOLUTIONS[st.resolution]
             G, M, s = voxel.place_triangles(allT, R_full, W, H, D, size=st.size, height=st.height)
@@ -1940,13 +2346,15 @@ if bpy is not None:
             RUN.update(kind='OF', job=job, target=_of_worker, finalize=_of_finalize, meta=meta)
             return True
 
-        def _start_fx(self, context, st, objs, parts, allT, R_full, mpu, unit):
+        def _start_fx(self, context, st, objs, parts, allT, R_full, mpu, unit, lock=None):
             prefs = _prefs()
             fx_dir = bpy.path.abspath(prefs.fx_dir) if prefs and prefs.fx_dir else fx_backend.default_install_dir()
             fx_dir = os.path.normpath(fx_dir)
             precision = prefs.precision if prefs else 'FP16S'
             P = allT.reshape(-1, 3) @ R_full.T  # tunnel axes, world units
             mn, mx = P.min(0), P.max(0)
+            if lock is not None:  # variant compare: the same grid and placement for both designs
+                mn, mx, mpu = np.array(lock['mn']), np.array(lock['mx']), lock['mpu']
             plan = fx_backend.Plan(mx - mn, mpu, st.speed, _vram_budget(), st.quality, st.tunnel, st.ground,
                                    st.gap * unit, precision)
             s, t = plan.placement(mn, mx)
@@ -1977,6 +2385,200 @@ if bpy is not None:
                        note=st.note)
             RUN.update(kind='FX', job=job, target=_fx_worker, finalize=_fx_finalize, meta=meta)
             return True
+
+
+    # ------------------------------------------------------------------ model check, variant compare (v0.8.0)
+    class _Reporter:
+        def report(self, kind, msg):
+            print("BIRDaero:", msg)
+
+    def _scale_for(context, st, objs, allT, R_axes):
+        """Metres per scene unit for these objects: the Real Length typed for this model, else the scene units."""
+        unit = context.scene.unit_settings.scale_length or 1.0
+        ext = allT.reshape(-1, 3) @ R_axes.T
+        world_len = float(ext[:, 0].max() - ext[:, 0].min()) or 1.0
+        try:
+            typed = json.loads(st.length_overrides or "{}").get(_case_name(objs, context.scene))
+        except ValueError:
+            typed = None
+        if typed:
+            return typed * unit / world_len, True
+        return unit, False
+
+    class BIRDAERO_OT_check_model(bpy.types.Operator):
+        bl_idname = "birdaero.check_model"
+        bl_label = "Check Model"
+        bl_description = ("Check the selected model for open doors, floating parts, animated parts and a wrong scale "
+                          "or nose direction")
+
+        @classmethod
+        def poll(cls, context):
+            return bool(_targets(context))
+
+        def execute(self, context):
+            st = context.scene.birdaero
+            objs = _targets(context)
+            _sync_length(context, st)  # Real Length of this model, not of the one selected before
+            dg = context.evaluated_depsgraph_get()
+            pairs = [(o, t) for o in objs for t in (_object_triangles(o, dg),) if len(t)]
+            if not pairs:
+                self.report({'ERROR'}, "Selected meshes have no faces")
+                return {'CANCELLED'}
+            R_axes, R_full = _rotation(st)
+            allT = np.concatenate([t for _, t in pairs])
+            if st.real_length > 0:
+                ext = allT.reshape(-1, 3) @ R_axes.T
+                world_len = float(ext[:, 0].max() - ext[:, 0].min()) or 1.0
+                unit = context.scene.unit_settings.scale_length or 1.0
+                mpu, typed = st.real_length * unit / world_len, abs(st.real_length - world_len) > 0.005 * world_len
+            else:
+                mpu, typed = _scale_for(context, st, [o for o, _ in pairs], allT, R_axes)
+            issues = _check_parts(context, st, [o for o, _ in pairs], [t for _, t in pairs], R_full, mpu, typed)
+            n_err = sum(1 for i in issues if i[0] == 'ERROR')
+            if not issues:
+                self.report({'INFO'}, "Model check: no problems found")
+            else:
+                self.report({'WARNING'} if n_err else {'INFO'}, "Model check: %d problem(s), %d warning(s)"
+                            % (n_err, len(issues) - n_err))
+            _redraw_views()
+            return {'FINISHED'}
+
+    class BIRDAERO_OT_select_parts(bpy.types.Operator):
+        bl_idname = "birdaero.select_parts"
+        bl_label = "Select"
+        bl_description = "Select the parts named by this model check message"
+        bl_options = {'REGISTER', 'UNDO'}
+        names: StringProperty(default="[]")
+
+        def execute(self, context):
+            try:
+                names = json.loads(self.names)
+            except ValueError:
+                names = []
+            objs = [bpy.data.objects.get(n) for n in names]
+            objs = [o for o in objs if o is not None]
+            if not objs:
+                self.report({'WARNING'}, "Those objects no longer exist")
+                return {'CANCELLED'}
+            for o in context.view_layer.objects:
+                try:
+                    o.select_set(False)
+                except RuntimeError:
+                    pass
+            for o in objs:
+                try:
+                    o.select_set(True)
+                except RuntimeError:
+                    pass
+            context.view_layer.objects.active = objs[0]
+            return {'FINISHED'}
+
+    CMP = {}  # variant compare in progress
+
+    def _cmp_meshes(coll):
+        return [o for o in coll.all_objects if o.type == 'MESH' and not _is_output(o) and len(o.data.polygons)]
+
+    def _cmp_record(st, case):
+        ins = _insight(st) or {}
+        return dict(case=case, cd=st.cd, se=st.se_cd, drift=st.drift, cal=_car_cal(st.cal, st.cal_v) or 1.0,
+                    area=st.area, cal_cd=_calibrated_cd(st) if st.cal > 0 else st.cd, extra=_extra_cd(st),
+                    status=st.status, curve_x=ins.get('curve_x', []), curve=ins.get('curve', []),
+                    zones={k: v['cd'] for k, v in (ins.get('zones') or {}).items()})
+
+    def _compare_timer():
+        if not CMP:
+            return None
+        if RUN:
+            return 2.0
+        sc = bpy.data.scenes.get(CMP.get('scene', ''))
+        if sc is None:
+            CMP.clear()
+            return None
+        st = sc.birdaero
+        if not (st.status.startswith(('done', 'steady', 'stopped early', 'finished'))):
+            st.cmp_state = "Stopped: run %s ended with '%s'" % (CMP['stage'], st.status)
+            CMP.clear()
+            _redraw_views()
+            return None
+        rec = _cmp_record(st, CMP['case_' + CMP['stage']])
+        if CMP['stage'] == 'A':
+            CMP['A'] = rec
+            CMP['stage'] = 'B'
+            objs = [bpy.data.objects.get(n) for n in CMP['objs_B']]
+            objs = [o for o in objs if o is not None]
+            st.cmp_state = "Running B: %s" % CMP['case_B']
+            try:
+                r = _start_run(_Reporter(), bpy.context, objs, CMP['lock'])
+            except Exception as e:
+                r = {'CANCELLED'}
+                st.cmp_state = "Could not start B: %s" % e
+            if r != {'FINISHED'}:
+                CMP.clear()
+                return None
+            return 3.0
+        A, B = CMP['A'], rec
+        out = dict(A=A, B=B, time=time.strftime('%Y-%m-%d %H:%M'), speed=st.speed)
+        st.compare = json.dumps(out)
+        st.cmp_state = "done"
+        CMP.clear()
+        _redraw_views()
+        return None
+
+    class BIRDAERO_OT_compare(bpy.types.Operator):
+        bl_idname = "birdaero.compare"
+        bl_label = "Compare A vs B"
+        bl_description = ("Run the baseline and the variant one after the other on exactly the same grid, and show "
+                          "the difference in drag counts with its uncertainty and where along the car it comes from")
+
+        @classmethod
+        def poll(cls, context):
+            st = context.scene.birdaero
+            return (not RUN and not CMP and st.cmp_a is not None and st.cmp_b is not None and st.cmp_a != st.cmp_b
+                    and st.engine == 'FLUIDX3D')
+
+        def execute(self, context):
+            st = context.scene.birdaero
+            A, B = _cmp_meshes(st.cmp_a), _cmp_meshes(st.cmp_b)
+            if not A or not B:
+                self.report({'ERROR'}, "Both collections need mesh objects")
+                return {'CANCELLED'}
+            dg = context.evaluated_depsgraph_get()
+            R_axes, R_full = _rotation(st)
+            tA = [t for t in (_object_triangles(o, dg) for o in A) if len(t)]
+            tB = [t for t in (_object_triangles(o, dg) for o in B) if len(t)]
+            if not tA or not tB:
+                self.report({'ERROR'}, "The meshes have no faces")
+                return {'CANCELLED'}
+            PA = np.concatenate(tA).reshape(-1, 3) @ R_full.T
+            PB = np.concatenate(tB).reshape(-1, 3) @ R_full.T
+            mn = np.minimum(PA.min(0), PB.min(0))
+            mx = np.maximum(PA.max(0), PB.max(0))
+            mpu, _ = _scale_for(context, st, A, np.concatenate(tA), R_axes)
+            CMP.clear()
+            CMP.update(scene=context.scene.name, stage='A', lock=dict(mn=mn.tolist(), mx=mx.tolist(), mpu=mpu),
+                       objs_B=[o.name for o in B], case_A=_case_name(A, context.scene),
+                       case_B=_case_name(B, context.scene))
+            st.compare = ""
+            st.cmp_state = "Running A: %s" % CMP['case_A']
+            r = _start_run(self, context, A, CMP['lock'])
+            if r != {'FINISHED'}:
+                CMP.clear()
+                st.cmp_state = ""
+                return r
+            bpy.app.timers.register(_compare_timer, first_interval=3.0)
+            return {'FINISHED'}
+
+    class BIRDAERO_OT_compare_stop(bpy.types.Operator):
+        bl_idname = "birdaero.compare_stop"
+        bl_label = "Cancel Compare"
+        bl_description = "Stop the comparison after the current run (the run itself is stopped as well)"
+
+        def execute(self, context):
+            CMP.clear()
+            context.scene.birdaero.cmp_state = "cancelled"
+            if RUN:
+                RUN['stop'] = True
+            return {'FINISHED'}
 
     class BIRDAERO_OT_check_openfoam(bpy.types.Operator):
         bl_idname = "birdaero.check_openfoam"
@@ -2364,6 +2966,7 @@ if bpy is not None:
                     L.label(text="  ·  ".join(parts))
                 L.operator("birdaero.stop", icon='CANCEL', text="Stop (keep results so far)")
             else:
+                _draw_check(L, context, st)
                 n = len(_targets(context))
                 r = L.row(align=True)
                 r.scale_y = 1.3
@@ -2405,6 +3008,10 @@ if bpy is not None:
                 sp.label(text=label)
                 sp.label(text=value)
 
+            if st.engine == 'FLUIDX3D' and st.drift > 0.10 and not RUN:
+                warn = L.box()
+                warn.alert = True
+                warn.label(text="Not converged: drag still changing (%.0f%%)" % (100 * st.drift), icon='ERROR')
             # coefficients are dimensionless (no unit); forces and power carry units
             if st.engine == 'FLUIDX3D' and st.cal > 0:
                 r = col.split(factor=0.5)
@@ -2467,6 +3074,183 @@ if bpy is not None:
                     c.scale_y = 0.8
                     for line in _wrap(text, _chars(context) - 3):
                         c.label(text="   " + line)
+
+
+    def _draw_check(L, context, st):
+        row = L.row(align=True)
+        row.operator("birdaero.check_model", icon='VIEWZOOM')
+        row.prop(st, "check_before_run", text="", icon='AUTO')
+        if not st.check_result:
+            return
+        try:
+            d = json.loads(st.check_result)
+        except ValueError:
+            return
+        tg = _targets(context)
+        if not tg or d.get('case') != _case_name(tg, context.scene):
+            return
+        issues = d.get('issues') or []
+        box = L.box()
+        if not issues:
+            box.label(text="Model check: no problems found", icon='CHECKMARK')
+            return
+        n = _chars(context, 80)
+        for lev, txt, objs in issues[:6]:
+            lines = _wrap(txt, n)
+            r = box.row(align=True)
+            col = r.column(align=True)
+            col.scale_y = 0.8
+            for i, ln in enumerate(lines[:4]):
+                col.label(text=ln, icon=('ERROR' if lev == 'ERROR' else 'INFO') if i == 0 else 'BLANK1')
+            if objs:
+                r.operator("birdaero.select_parts", text="", icon='RESTRICT_SELECT_OFF').names = json.dumps(objs[:200])
+
+    class BIRDAERO_PT_insight(bpy.types.Panel):
+        bl_space_type = 'VIEW_3D'
+        bl_region_type = 'UI'
+        bl_category = "BIRDaero"
+        bl_label = "Where the Drag Comes From"
+        bl_parent_id = "BIRDAERO_PT_main"
+
+        @classmethod
+        def poll(cls, context):
+            st = context.scene.birdaero
+            return st.engine == 'FLUIDX3D' and st.has_result
+
+        def draw(self, context):
+            st = context.scene.birdaero
+            L = self.layout
+            ins = _insight(st)
+            if not ins:
+                L.label(text="Run again with v0.8.0 to get the drag map and areas")
+                return
+            L.row().prop(st, "car_view", expand=True)
+            row = L.row(align=True)
+            row.prop(st, "show_curve", toggle=True, icon='GRAPH')
+            row.prop(st, "show_spots", toggle=True, icon='LIGHT_SUN')
+            if st.drift > 0.10:
+                box = L.box()
+                box.alert = True
+                msg = ("The drag was still changing during averaging (%.0f%%): the result is not reliable."
+                       % (100 * st.drift))
+                where = _drift_where(ins)
+                if where:
+                    msg += " It changed most " + where + "."
+                for ln in _wrap(msg, _chars(context, 70)):
+                    box.label(text=ln, icon='ERROR' if ln == _wrap(msg, _chars(context, 70))[0] else 'BLANK1')
+            col = L.column(align=True)
+            col.label(text="Drag by area (share · Cd):")
+            zones = ins.get('zones', {})
+            for k in sorted(zones, key=lambda z: -zones[z]['share']):
+                z = zones[k]
+                sp = col.split(factor=0.5)
+                above = z['share'] >= 1.25 * aero.TYPICAL[k] and z['share'] - aero.TYPICAL[k] >= 3.0
+                sp.label(text=aero.ZONE_LABEL[k], icon='TRIA_UP' if above else 'BLANK1')
+                sp.label(text="%d%%  ·  %.3f" % (round(z['share']), z['cd']))
+            sub = col.row()
+            sub.scale_y = 0.7
+            sub.label(text="\u25b2 above typical for a car · areas found from the shape")
+            spots = ins.get('spots') or []
+            if spots:
+                L.label(text="Hot spots (numbered in the viewport):")
+                c = L.column(align=True)
+                for i, spt in enumerate(spots[:5]):
+                    c.label(text="%d  %s · %d%% of the positive drag" % (i + 1, aero.ZONE_LABEL.get(spt['zone'], ''),
+                                                                         round(spt['share'])))
+            sug = aero.suggestions(dict(zones=zones), electric=ins.get('electric', True))
+            if sug:
+                L.label(text="Suggestions:", icon='OUTLINER_OB_LIGHT')
+                n = _chars(context, 70)
+                for label, share, typ, hints in sug:
+                    box = L.box()
+                    col = box.column(align=True)
+                    col.label(text=label + ("  (%d%%, typical %d%%)" % (round(share), round(typ)) if typ else ""))
+                    col.scale_y = 0.8
+                    for h in hints:
+                        lines = _wrap(h, n)
+                        for j, ln in enumerate(lines):
+                            col.label(text=("\u2022 " if j == 0 else "   ") + ln)
+                sub = L.row()
+                sub.scale_y = 0.7
+                sub.label(text="Ideas to try, not promised gains: check them with Variant Compare.")
+
+    class BIRDAERO_PT_compare(bpy.types.Panel):
+        bl_space_type = 'VIEW_3D'
+        bl_region_type = 'UI'
+        bl_category = "BIRDaero"
+        bl_label = "Variant Compare"
+        bl_parent_id = "BIRDAERO_PT_main"
+        bl_options = {'DEFAULT_CLOSED'}
+
+        def draw(self, context):
+            st = context.scene.birdaero
+            L = self.layout
+            if st.engine != 'FLUIDX3D':
+                L.label(text="Variant Compare needs the FluidX3D engine")
+                return
+            col = L.column(align=True)
+            col.prop(st, "cmp_a", icon='OUTLINER_COLLECTION')
+            col.prop(st, "cmp_b", icon='OUTLINER_COLLECTION')
+            sub = L.column()
+            sub.scale_y = 0.8
+            for ln in _wrap("Put each design in its own collection at the same place. Both run on exactly the same grid, "
+                            "so the difference is not blurred by voxel noise.", _chars(context, 70)):
+                sub.label(text=ln)
+            if CMP:
+                L.label(text=st.cmp_state, icon='SORTTIME')
+                L.operator("birdaero.compare_stop", icon='CANCEL')
+            else:
+                r = L.row()
+                r.scale_y = 1.3
+                r.operator("birdaero.compare", icon='ARROW_LEFTRIGHT')
+                if st.cmp_state and st.cmp_state != 'done':
+                    L.label(text=st.cmp_state, icon='INFO')
+            d = _compare_data(st)
+            if not d:
+                return
+            A, B = d['A'], d['B']
+            box = L.box()
+            col = box.column(align=True)
+
+            def row(label, value, icon='NONE'):
+                sp = col.split(factor=0.5)
+                sp.label(text=label, icon=icon)
+                sp.label(text=value)
+            row("A  " + A['case'][:22], "Cd %.3f" % A['cal_cd'])
+            row("B  " + B['case'][:22], "Cd %.3f" % B['cal_cd'])
+            # the difference comes from the raw drag: the calibration that makes the absolute Cd right squeezes the
+            # differences between shapes about 2x (DrivAerML variants; real EVs agree within their scatter)
+            dcd = (B['cd'] - A['cd']) + (B.get('extra', 0.0) - A.get('extra', 0.0))
+            unc = math.sqrt(A['se'] ** 2 + B['se'] ** 2)
+            col.separator()
+            if abs(dcd) <= max(2.0 * unc, 0.002):
+                row("Difference", "%+.0f ± %.0f counts" % (dcd * 1000, 2 * unc * 1000), 'REMOVE')
+                verdict = "No clear difference: within the uncertainty of the simulation."
+            else:
+                row("Difference", "%+.0f ± %.0f counts" % (dcd * 1000, 2 * unc * 1000),
+                    'TRIA_DOWN' if dcd < 0 else 'TRIA_UP')
+                verdict = "B has about %d counts %s drag than A (%.0f%%)." % (
+                    round(abs(dcd) * 1000), "less" if dcd < 0 else "more", 100 * dcd / max(A['cal_cd'], 1e-6))
+            for ln in _wrap(verdict, _chars(context, 70)):
+                col.label(text=ln)
+            dcda = (A['cal_cd'] + dcd) * B['area'] - A['cal_cd'] * A['area']
+            f, kw, kwh = aero.energy(dcda, 1.0, 130.0)
+            row("\u0394 Cd\u00b7A", "%+.3f m\u00b2" % dcda)
+            row("At 130 km/h", "%+.2f kW · %+.2f kWh/100 km" % (kw, kwh))
+            if max(A.get('drift', 0), B.get('drift', 0)) > 0.10:
+                col.alert = True
+                col.label(text="A run was not converged: repeat before deciding", icon='ERROR')
+            za, zb = A.get('zones') or {}, B.get('zones') or {}
+            if za and zb:
+                col.separator()
+                col.label(text="Where it changed (counts):")
+                dz = {k: zb.get(k, 0) / max(B['cal'], 1e-6) - za.get(k, 0) / max(A['cal'], 1e-6) for k in aero.ZONES}
+                for k in sorted(dz, key=lambda k: -abs(dz[k]))[:4]:
+                    if abs(dz[k]) * 1000 >= 0.5:
+                        row("  " + aero.ZONE_LABEL[k], "%+.0f" % (dz[k] * 1000))
+            sub = box.row()
+            sub.scale_y = 0.7
+            sub.label(text="1 count = 0.001 Cd · ± is 2 standard errors · from the raw drag")
 
     class BIRDAERO_OT_clear_history(bpy.types.Operator):
         bl_idname = "birdaero.clear_history"
@@ -2720,7 +3504,9 @@ if bpy is not None:
         return None
 
     CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_measure_length,
-               BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_history, BIRDAERO_PT_visuals)
+               BIRDAERO_OT_check_model, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
+               BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_insight, BIRDAERO_PT_compare, BIRDAERO_PT_history,
+               BIRDAERO_PT_visuals)
 
     def register():
         for c in CLASSES:
@@ -2730,6 +3516,7 @@ if bpy is not None:
         bpy.app.handlers.load_post.append(_on_load_post)
         bpy.app.timers.register(_migrate_soon, first_interval=0.5)  # the file that is open while the add-on is enabled
         BAR_HANDLE.append(bpy.types.SpaceView3D.draw_handler_add(_draw_colorbar, (), 'WINDOW', 'POST_PIXEL'))
+        INSIGHT_HANDLE.append(bpy.types.SpaceView3D.draw_handler_add(_draw_insight, (), 'WINDOW', 'POST_PIXEL'))
 
     def unregister():
         _abort_run(kill=True)
@@ -2740,6 +3527,14 @@ if bpy is not None:
                 bpy.types.SpaceView3D.draw_handler_remove(BAR_HANDLE.pop(), 'WINDOW')
             except Exception:
                 pass
+        while INSIGHT_HANDLE:
+            try:
+                bpy.types.SpaceView3D.draw_handler_remove(INSIGHT_HANDLE.pop(), 'WINDOW')
+            except Exception:
+                pass
+        CMP.clear()
+        if bpy.app.timers.is_registered(_compare_timer):
+            bpy.app.timers.unregister(_compare_timer)
         if _on_load in bpy.app.handlers.load_pre:
             bpy.app.handlers.load_pre.remove(_on_load)
         if _on_load_post in bpy.app.handlers.load_post:

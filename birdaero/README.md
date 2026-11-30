@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.7.2)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.8.0)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -118,6 +118,30 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
      Open *What do these numbers mean?* at the bottom of the Results panel for a one-line explanation of each value
      (v0.3.6).
 
+### For a design team (v0.8.0)
+* **Check Model** (main panel, also automatically before every run): flags an implausible size or proportions, parts
+  floating away from the body (a tailgate part above the roof), an open door and animated parts (they may sit at a
+  frame you don't expect). Each finding has a button that selects the parts.
+* **Where the Drag Comes From** (FluidX3D): after a run the force on every surface cell is kept.
+  * *View*: **Drag Map** colours the car by where it is pushed back (red) or pulled forward (blue);
+    **Pressure** is the classic Cp view.
+  * The **drag build-up curve** in the 3D view shows how the drag adds up from nose to tail; steep steps are where it
+    comes from.
+  * **Hot spots**: numbered markers on the five areas with the most drag.
+  * **Drag by area**: front, upper body, mirrors, wheels and arches, underbody, rear, each with its share. A ▲ marks
+    an area well above what is typical for a car.
+  * **Suggestions**: what usually helps for each marked area (air curtains, wheel design, a diffuser, a longer roof
+    spoiler …). They are hints from experience, not a guarantee, so test them.
+  * **Not converged**: a warning, and where along the car the drag was still changing.
+* **Variant Compare**: put each design in its own collection at the same place (A = baseline, B = change) and press
+  Compare. Both run on exactly the same grid, so voxel noise does not blur the difference. The panel gives:
+  * the difference in drag counts (1 count = 0.001 Cd) ± 2 standard errors, and a verdict;
+  * Δ Cd·A and the power and energy at 130 km/h;
+  * which areas changed, and both build-up curves in the 3D view.
+
+  The difference is taken from the raw drag, because the calibration that makes the absolute Cd right squeezes the
+  differences between shapes about 2×.
+
 Quality presets (FluidX3D) are defined by **grid cells along the model**, so every computer computes the same grid
 and gets the same numbers; a faster GPU just finishes sooner:
 
@@ -140,8 +164,10 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
   ray-parity voxelizer needs watertight meshes and failed on a real car model.
 * **Forces are read on odd time steps only.** With FluidX3D's in-place streaming, the force field read on even steps
   was badly scattered in testing (Cd 0.44 ± 3.7 vs 0.51 ± 0.08 on odd steps, same flow).
-* **Moving road:** the floor moves at wind speed except under the model's footprint, where it is held still. A rigid
-  model can't roll its wheels, and road sliding under a still body in a gap of a few cells made the run unstable.
+* **Moving road:** the floor moves at wind speed except at the tyre contact patches (where the body is within 8 cm of
+  it), where it is held still: a rigid model can't roll its wheels, and road sliding right under a still tyre made the
+  run unstable. Up to v0.7.2 the road was held still under the model's whole footprint; under low cars a stagnant
+  layer then grew under the front and the drag never settled (Octavia, Elroq).
 * **Leaky meshes are sealed automatically.** Imported game or Sketchfab models often have panel gaps. The outside
   air then floods the cabin, and the body comes out hollow (a Lexus ES model: 2.95 m³ instead of 8.3 m³). The add-on
   also voxelizes with a ~1 cm morphological closing and uses that only when it is clearly bigger, so watertight

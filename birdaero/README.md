@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.9.0)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.9.1)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),

@@ -1349,9 +1349,10 @@ if bpy is not None:
         nt.links.new(res, bsdf.inputs['Emission Color'])
         nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
 
-    def _paint_drag(objs, surf, M_full):
-        """Drag contribution of the nearest surface cells at every vertex, smoothed over ~3 cells and scaled to -1..1
-        by the 98th percentile, as attribute 'birdaero_drag' (+ colour attribute 'BIRDaero Drag')."""
+    def _paint_drag(objs, surf, M_full, dx=None):
+        """Drag contribution of the nearest surface cells at every vertex, smoothed over ~3 Fine cells (8 cm, also on
+        Zoom's finer grid: dx = metres per cell) and scaled to -1..1 by the 98th percentile, as attribute
+        'birdaero_drag' (+ colour attribute 'BIRDaero Drag')."""
         g = np.asarray(surf['grid'], dtype=np.float64)
         v = np.asarray(surf['cd'], dtype=np.float64)
         lo = np.floor(g.min(0)).astype(np.int64) - 4
@@ -1369,8 +1370,10 @@ if bpy is not None:
                     b += np.roll(a, k, axis=ax) + np.roll(a, -k, axis=ax)
                 a = b
             return a
-        S1, C1 = blur(S, 1), blur(C, 1)
-        S2, C2 = blur(S, 3), blur(C, 3)
+        k1 = max(1, int(round(0.027 / dx))) if dx else 1
+        k2 = max(3, int(round(0.08 / dx))) if dx else 3
+        S1, C1 = blur(S, k1), blur(C, k1)
+        S2, C2 = blur(S, k2), blur(C, k2)
         per_obj = []
         allv = []
         for obj in objs:
@@ -1395,7 +1398,9 @@ if bpy is not None:
             per_obj.append(val)
             allv.append(val[np.isfinite(val)])
         allv = np.concatenate(allv) if allv else np.zeros(1)
-        scale = float(np.percentile(np.abs(allv), 98.0)) if allv.size else 1.0
+        # the nose's stagnation zone dominates the largest values; a square-root scale up to the 95th percentile keeps
+        # the smaller contributions (mirrors, wheel arches, the rear) visible next to it
+        scale = float(np.percentile(np.abs(allv), 95.0)) if allv.size else 1.0
         scale = scale if scale > 0 else 1.0
         for obj, val in zip(objs, per_obj):
             if val is None:
@@ -1404,6 +1409,7 @@ if bpy is not None:
             nv = len(me.vertices)
             bad = ~np.isfinite(val)
             rel = np.clip(np.nan_to_num(val) / scale, -1.0, 1.0)
+            rel = np.sign(rel) * np.sqrt(np.abs(rel))
             col = fields.srgb_to_linear(fields.ramp((rel + 1.0) / 2.0, DIVERGE))
             col[bad] = 0.35
             name = 'BIRDaero Drag'
@@ -1422,9 +1428,14 @@ if bpy is not None:
         for obj in objs:
             if obj is None or obj.type != 'MESH':
                 continue
-            ca = obj.data.color_attributes.get(name)
+            cas = obj.data.color_attributes
+            ca = cas.get(name)
             if ca is not None:
-                obj.data.color_attributes.active_color = ca
+                cas.active_color = ca
+                # Solid view (Attribute colours) shows the default ("render") colour attribute, not the active one
+                idx = next((i for i, c in enumerate(cas) if c.name == name), None)
+                if idx is not None:
+                    cas.render_color_index = idx
 
     def _switch_car_view(st):
         """Switch the measured models between pressure and drag map colours (material and Solid view colours)."""
@@ -2311,7 +2322,8 @@ if bpy is not None:
             objs = [o for o in objs if o is not None and o.type == 'MESH']
             attempt("pressure", _paint_pressure, fld, solid, meta, objs, LAST.get('cp'))
             if LAST.get('surf') is not None and meta.get('M_full') is not None:
-                attempt("drag map", _paint_drag, objs, LAST['surf'], meta['M_full'])
+                attempt("drag map", _paint_drag, objs, LAST['surf'], meta['M_full'],
+                        meta.get('m_per_cell'))
             if st.pressure_material:
                 attempt("pressure material", _apply_pressure_material, st, objs, meta.get('speed'),
                         DRAG_MAT if st.car_view == 'DRAG' else PRESSURE_MAT)

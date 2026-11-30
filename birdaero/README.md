@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.8.0)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.8.1)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -114,7 +114,7 @@ Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from 
      Cp is the pressure relative to the free stream, divided by the dynamic pressure ½ρV²: +1 where the air is
      stopped (nose), 0 = free-stream pressure, negative = suction.
      With FluidX3D it is measured at every vertex at full grid resolution.
-   * **Numbers**: Cd, Cl, Cs ± averaging uncertainty, frontal area, drag force and power, lift, and how settled the run is.
+   * **Numbers**: Cd, Cl, Cs (three decimals, e.g. 0.252; v0.8.1) ± averaging uncertainty, frontal area, drag force and power, lift, and how settled the run is.
      Open *What do these numbers mean?* at the bottom of the Results panel for a one-line explanation of each value
      (v0.3.6).
 

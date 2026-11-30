@@ -3016,7 +3016,7 @@ if bpy is not None:
             if st.engine == 'FLUIDX3D' and st.cal > 0:
                 r = col.split(factor=0.5)
                 r.label(text="Calibrated Cd")
-                r.label(text="≈ %s" % _sig2(_calibrated_cd(st)), icon='CHECKMARK')
+                r.label(text="≈ %.3f" % _calibrated_cd(st), icon='CHECKMARK')
                 if _extra_cd(st):
                     sub = col.row()
                     sub.scale_y = 0.7
@@ -3025,9 +3025,9 @@ if bpy is not None:
                 row("Calibrated drag", "%s · %s kW" % (_fmt_n(st.drag_n * f), _sig2(st.power_kw * f)))
                 col.separator()
             row("Drag coeff. Cd" + (" (raw)" if st.engine == 'FLUIDX3D' and st.cal > 0 else ""),
-                "%s ± %s" % (_sig2(st.cd), '%.1g' % st.se_cd))
-            row(("Downforce" if st.cl < 0 else "Lift") + " coeff. Cl", "%s ± %s" % (_sig2(st.cl), '%.1g' % st.se_cl))
-            row("Side coeff. Cs", _sig2(st.cs))
+                "%.3f ± %.3f" % (st.cd, st.se_cd))
+            row(("Downforce" if st.cl < 0 else "Lift") + " coeff. Cl", "%.3f ± %.3f" % (st.cl, st.se_cl))
+            row("Side coeff. Cs", "%.3f" % st.cs)
             col.separator()
             row("Frontal area", "%s m²" % _sig2(st.area))
             if st.engine == 'OPENFOAM' and st.wheel_info:
@@ -3303,7 +3303,7 @@ if bpy is not None:
                 else:
                     dcd = (COMBUSTION_TYPES.get(h.get('ctype') or 'STANDARD', COMBUSTION_DCD)
                            if h.get('dcd', 0.0) > 0 else 0.0)  # older runs stored the offset of their version
-                    r.label(text=("%.3f (%.2f)" % (cd * _car_cal(cal, h.get('calv', 0)) + dcd, cd)) if cal else ("- (%.2f)" % cd))
+                    r.label(text=("%.3f (%.3f)" % (cd * _car_cal(cal, h.get('calv', 0)) + dcd, cd)) if cal else ("- (%.3f)" % cd))
             if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
                 L.label(text="OF = OpenFOAM: Cd needs no calibration")
             L.operator("birdaero.clear_history", icon='TRASH')

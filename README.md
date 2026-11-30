@@ -113,6 +113,10 @@ the tail, but the totals did not move: a small rear change like this is below BI
 * **Variant Compare**: two designs on exactly the same grid; difference in counts ± uncertainty, Δ Cd·A, kW and
   kWh/100 km at 130 km/h, and which areas changed.
 * **Moving road fix** and a **not converged** warning (see above).
+* **Apple Silicon and other GPUs** (v0.8.3): the grid is planned within the real GPU memory and largest memory
+  block. Unified memory on Macs is detected (before, a Mac got a 2 GB budget). FluidX3D's own device report is
+  stored, and a limit learned from an out-of-memory error is kept, so the next run fits. An unstable run (NaN) is now
+  reported as an error instead of giving numbers.
 * **Ride check and Level Car** (v0.8.2): finds the four tyres and checks that they touch the ground the same way.
   Level Car tilts the car, wheels included, onto the ground plane through a "BIRDaero Ride" empty. Of 29 test cars,
   four sat 2–9 mm nose-down or nose-up. Levelled, the Lexus ES read 0.254 (was 0.246, published 0.26; the road fix is

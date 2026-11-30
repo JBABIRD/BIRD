@@ -177,13 +177,8 @@ if bpy is not None:
     AXIS_VEC = {'NEG_Y': (0, -1, 0), 'POS_Y': (0, 1, 0), 'NEG_X': (-1, 0, 0), 'POS_X': (1, 0, 0)}
 
     def _detect_vram_mb():
-        try:
-            out = subprocess.run(['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
-                                 capture_output=True, text=True, timeout=10,
-                                 creationflags=0x08000000 if os.name == 'nt' else 0).stdout
-            return int(out.split()[0])
-        except Exception:
-            return 0
+        d = fx_backend.detect_memory()
+        return int(d['memory_mb']) if d else 0
 
     class BirdaeroPreferences(bpy.types.AddonPreferences):
         bl_idname = __package__
@@ -193,7 +188,8 @@ if bpy is not None:
                                            "Its setup.cpp and defines.hpp get replaced, so don't point this at a "
                                            "copy you use for other things")
         vram_mb: IntProperty(name="GPU Memory to Use (MB)", default=0, min=0,
-                             description="Memory budget for the simulation grid; 0 = about 70% of the GPU's memory")
+                             description="Memory budget for the simulation grid; 0 = automatic: about 70% of a "
+                                         "graphics card's memory, 60% of the GPU share of a Mac's unified memory")
         precision: EnumProperty(name="Storage", items=[
             ('FP16S', "FP16S (fast)", "16-bit storage: half the memory, twice the speed (FluidX3D default)"),
             ('FP16C', "FP16C (accurate)", "16-bit storage with a more accurate custom format, a bit slower"),
@@ -204,8 +200,19 @@ if bpy is not None:
             L.prop(self, "fx_dir")
             row = L.row()
             row.prop(self, "vram_mb")
-            gpu = _detect_vram_mb()
-            row.label(text=("GPU has %d MB" % gpu) if gpu else "GPU memory unknown")
+            d = fx_backend.detect_memory()
+            budget, buf = fx_backend.memory_budget(d, self.vram_mb)
+            col = L.column(align=True)
+            col.scale_y = 0.8
+            if d:
+                col.label(text="%s: %d MB %s (%s)" % (d.get('name', 'GPU'), d['memory_mb'],
+                                                      "unified memory" if d.get('unified') else "VRAM",
+                                                      d.get('source', '')), icon='INFO')
+                col.label(text="Grid budget %d MB%s" % (budget, (", largest single buffer %d MB" % buf) if buf else ""),
+                          icon='BLANK1')
+            else:
+                col.label(text="GPU memory unknown until the first run: using %d MB" % budget, icon='INFO')
+            col.operator("birdaero.forget_device", icon='FILE_REFRESH')
             L.prop(self, "precision")
             box = L.box()
             for line in ("FluidX3D (c) Dr. Moritz Lehmann - github.com/ProjectPhysX/FluidX3D.",
@@ -220,11 +227,22 @@ if bpy is not None:
             return None
 
     def _vram_budget():
+        """(grid budget MB, largest single buffer MB or None)."""
         p = _prefs()
-        if p and p.vram_mb > 0:
-            return p.vram_mb
-        total = _detect_vram_mb()
-        return int(total * 0.7) if total else 2000
+        return fx_backend.memory_budget(None, p.vram_mb if p else 0)
+
+    class BIRDAERO_OT_forget_device(bpy.types.Operator):
+        bl_idname = "birdaero.forget_device"
+        bl_label = "Measure GPU Again"
+        bl_description = ("Forget the GPU limits FluidX3D reported (or that were learned from an out-of-memory "
+                          "error); the next run measures them again")
+
+        def execute(self, context):
+            try:
+                os.remove(fx_backend.device_info_path())
+            except OSError:
+                pass
+            return {'FINISHED'}
 
     class BirdaeroSettings(bpy.types.PropertyGroup):
         engine: EnumProperty(name="Engine", items=[
@@ -717,8 +735,25 @@ if bpy is not None:
                     if res:
                         info['result'] = res
                         info['drift'] = res['drift']
+            if runner.device.get('memory_mb'):
+                fx_backend.save_device_info(dict(runner.device))
+            if runner.memory_error and not os.path.exists(os.path.join(job['case_dir'], 'field.bin')):
+                d = runner.device
+                if runner.memory_error == 'buffer':
+                    msg = ("The grid needs a bigger single memory block than %s allows (%s MB). BIRDaero has stored "
+                           "this limit: press Run again and the grid is planned to fit."
+                           % (d.get('name', 'this GPU'), d.get('max_buffer_mb', '?')))
+                else:
+                    msg = ("%s ran out of memory for this grid (%s MB). BIRDaero now knows the GPU's real size: "
+                           "press Run again, or lower 'GPU Memory to Use' in the add-on preferences."
+                           % (d.get('name', 'The GPU'), d.get('memory_mb', '?')))
+                raise RuntimeError(msg)
             if not os.path.exists(os.path.join(job['case_dir'], 'field.bin')):
                 raise RuntimeError(runner.error or "FluidX3D finished without writing results.")
+            if runner.error and 'unstable' in runner.error:
+                raise RuntimeError("The simulation became unstable (NaN) after %d of %d steps, so there is no result. "
+                                   "Try a finer quality, or check the model (Check Model) for parts touching the "
+                                   "road." % (runner.t, runner.T))
             info['status'] = 'reading results'
             fld, solid, ds, samples = fx_backend.read_field(job['case_dir'])
             rho = fx_backend.read_probes(job['case_dir'])
@@ -2368,8 +2403,10 @@ if bpy is not None:
             mn, mx = P.min(0), P.max(0)
             if lock is not None:  # variant compare: the same grid and placement for both designs
                 mn, mx, mpu = np.array(lock['mn']), np.array(lock['mx']), lock['mpu']
-            plan = fx_backend.Plan(mx - mn, mpu, st.speed, _vram_budget(), st.quality, st.tunnel, st.ground,
-                                   st.gap * unit, precision)
+            budget_mb, buf_mb = _vram_budget()
+            plan = fx_backend.Plan(mx - mn, mpu, st.speed, budget_mb, st.quality, st.tunnel, st.ground,
+                                   st.gap * unit, precision,
+                                   max_cells=fx_backend.max_cells_for_buffer(buf_mb, precision))
             s, t = plan.placement(mn, mx)
             M = np.eye(4)
             M[:3, :3] = s * R_full
@@ -2385,8 +2422,14 @@ if bpy is not None:
             cal, cal_note = fx_backend.calibration(st.calibration, plan.L_cells)
             notes = []
             if plan.reduced and plan.L_cells < 0.98 * fx_backend.QUALITY[st.quality].get('cells', plan.L_cells):
-                notes.append("The %s grid does not fit the GPU memory budget, so it was coarsened to %d cells "
-                             "along the model." % (st.quality.title(), round(plan.L_cells)))
+                if getattr(plan, 'limit', 'budget') == 'buffer':
+                    notes.append("The %s grid needs a bigger single memory block than this GPU allows (%d MB), so "
+                                 "it was coarsened to %d cells along the model." % (st.quality.title(), buf_mb,
+                                                                                    round(plan.L_cells)))
+                else:
+                    notes.append("The %s grid does not fit the GPU memory budget (%d MB; see the add-on "
+                                 "preferences), so it was coarsened to %d cells along the model."
+                                 % (st.quality.title(), budget_mb, round(plan.L_cells)))
             if cal_note:
                 notes.append(cal_note)
             st.note = " ".join(notes)
@@ -3667,7 +3710,7 @@ if bpy is not None:
         return None
 
     CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_measure_length,
-               BIRDAERO_OT_check_model, BIRDAERO_OT_level_car, BIRDAERO_OT_unlevel_car, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
+               BIRDAERO_OT_check_model, BIRDAERO_OT_forget_device, BIRDAERO_OT_level_car, BIRDAERO_OT_unlevel_car, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
                BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_insight, BIRDAERO_PT_compare, BIRDAERO_PT_history,
                BIRDAERO_PT_visuals)
 

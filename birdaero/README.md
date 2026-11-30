@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.8.2)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.8.3)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -74,6 +74,19 @@ On the first run the add-on clones FluidX3D into
 `%LOCALAPPDATA%\BIRDaero\FluidX3D` (Linux/macOS: `~/.local/share/BIRDaero/FluidX3D`). It then
 replaces `src/setup.cpp` with the wind tunnel setup in `fluidx3d/birdaero_setup.cpp` and switches the needed
 extensions in `src/defines.hpp` (originals kept as `.orig`). Then it compiles. Later runs reuse that build.
+
+**GPU memory (v0.8.3).** The grid is planned to fit the GPU, so a run doesn't fail for lack of memory:
+* **Nvidia:** the memory comes from `nvidia-smi`; the grid may use 70 % of it.
+* **Apple Silicon (unified memory):** the GPU shares the RAM with macOS and Blender and may use about 75 % of it.
+  Apple's OpenCL also accepts only about a quarter of that in one memory block, and FluidX3D's largest block holds
+  19 values per cell. The add-on estimates both from the RAM and gives the grid 60 % of the GPU share; on a 64 GB Mac
+  that is ~29 GB, plenty for Fine with any tunnel size. Before v0.8.3 a Mac counted as "GPU memory unknown" and got
+  2 GB, so Standard and Fine runs were coarsened.
+* **Every GPU:** at each start FluidX3D reports its device's real memory and block limit. The add-on keeps them in
+  `device_info.json` and plans later runs within them; this also covers AMD and Intel GPUs.
+* **If a run still runs out of memory:** the add-on stores the limit from FluidX3D's error, and the next run fits.
+  The preferences show the GPU, its memory and the grid budget. *Measure GPU Again* forgets the stored values, and
+  *GPU Memory to Use* overrides the budget.
 
 ## Install
 Blender 4.2 or newer: *Edit > Preferences > Get Extensions > ⌄ > Install from Disk…* and pick the zip.
@@ -175,7 +188,7 @@ and the panel says so. The budget is set in the add-on preferences (default: 70%
 * **Forces are read on odd time steps only.** With FluidX3D's in-place streaming, the force field read on even steps
   was badly scattered in testing (Cd 0.44 ± 3.7 vs 0.51 ± 0.08 on odd steps, same flow).
 * **Moving road:** the floor moves at wind speed except at the tyre contact patches (where the body is within 8 cm of
-  it), where it is held still: a rigid model can't roll its wheels, and road sliding right under a still tyre made the
+  it, at least 3 cells: 2 cells made a Preview run unstable), where it is held still: a rigid model can't roll its wheels, and road sliding right under a still tyre made the
   run unstable. Up to v0.7.2 the road was held still under the model's whole footprint; under low cars a stagnant
   layer then grew under the front and the drag never settled (Octavia, Elroq).
 * **Leaky meshes are sealed automatically.** Imported game or Sketchfab models often have panel gaps. The outside

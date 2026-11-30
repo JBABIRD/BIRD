@@ -12,6 +12,7 @@
 # No Blender imports here, so it can be tested on its own.
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -109,6 +110,101 @@ def bytes_per_cell(precision='FP16S'):
     """Device memory per cell for D3Q19 + FORCE_FIELD (FluidX3D bytes_per_cell_device)."""
     ddf = 2 if precision in ('FP16S', 'FP16C') else 4
     return 19 * ddf + 17 + 12
+
+
+# ===================================================================================================== GPU memory
+# What the grid may use. Discrete GPUs (Nvidia) report their memory through nvidia-smi. Apple Silicon has unified
+# memory: the GPU shares the RAM with macOS and Blender, may use only about 75 % of it, and Apple's OpenCL accepts
+# only about a quarter of that in one buffer - FluidX3D's biggest buffer (the 19 distribution functions) must fit
+# into it. FluidX3D prints the real numbers of its device at every start; the add-on keeps them in device_info.json
+# and plans every later run within them (this also covers AMD and Intel GPUs that nvidia-smi doesn't know).
+DEVICE_ROW = re.compile(r'\|\s*(Device Name|Memory, Cache|Buffer Limits)\s*\|\s*(.*?)\s*\|?$')
+
+
+def device_info_path():
+    return os.path.join(data_root(), 'device_info.json')
+
+
+def load_device_info():
+    try:
+        with open(device_info_path()) as f:
+            d = json.load(f)
+        return d if d.get('memory_mb') else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_device_info(d):
+    try:
+        os.makedirs(data_root(), exist_ok=True)
+        old = load_device_info() or {}
+        if old.get('name') == d.get('name') and old.get('learned') and not d.get('learned'):
+            d['max_buffer_mb'], d['learned'] = old['max_buffer_mb'], True  # keep a limit learned from an error
+        with open(device_info_path(), 'w') as f:
+            json.dump(d, f, indent=1)
+    except OSError:
+        pass
+
+
+def _nvidia_mb():
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits'],
+                             capture_output=True, text=True, timeout=10,
+                             creationflags=0x08000000 if os.name == 'nt' else 0).stdout
+        return int(out.split()[0])
+    except Exception:
+        return 0
+
+
+def _mac_ram_mb():
+    try:
+        out = subprocess.run(['sysctl', '-n', 'hw.memsize'], capture_output=True, text=True, timeout=10).stdout
+        return int(out.strip()) // 1048576
+    except Exception:
+        return 0
+
+
+def detect_memory():
+    """dict(name, memory_mb, max_buffer_mb, unified, source) of the GPU FluidX3D will use, or None if unknown.
+    Measured values from an earlier FluidX3D start come first; otherwise nvidia-smi, or the RAM of a Mac."""
+    d = load_device_info()
+    if d:
+        d = dict(d)
+        d['source'] = 'measured by FluidX3D' + (' (buffer limit learned from an error)' if d.get('learned') else '')
+        return d
+    mb = _nvidia_mb()
+    if mb:
+        return dict(name='Nvidia GPU', memory_mb=mb, max_buffer_mb=mb, unified=False, source='nvidia-smi')
+    if sys.platform == 'darwin':
+        ram = _mac_ram_mb()
+        if ram:
+            gpu = int(ram * (0.75 if ram >= 36000 else 0.66))  # Apple's GPU working-set limit
+            return dict(name='Apple Silicon (unified memory)', memory_mb=gpu, max_buffer_mb=gpu // 4, unified=True,
+                        ram_mb=ram, source='estimated from %d GB RAM' % round(ram / 1024.0))
+    return None
+
+
+def memory_budget(d=None, override_mb=0):
+    """(budget MB for the whole grid, largest single buffer MB or None). override_mb: the add-on preference."""
+    d = detect_memory() if d is None else d
+    # Nvidia reports a quarter of its memory as the largest buffer but accepts more (the Fine grid's 3.4 GB buffer
+    # runs on an 8 GB RTX 4070), so the reported limit is only used where it is enforced: Apple's unified memory, or
+    # once an allocation has actually failed (learned)
+    buf = ((d or {}).get('max_buffer_mb') or None) if (d or {}).get('unified') or (d or {}).get('learned') else None
+    if override_mb > 0:
+        return override_mb, buf
+    if not d:
+        return 2000, None
+    share = 0.6 if d.get('unified') else 0.7  # unified memory: macOS and Blender live in the same RAM
+    return int(d['memory_mb'] * share), buf
+
+
+def max_cells_for_buffer(max_buffer_mb, precision='FP16S'):
+    """Most cells whose biggest FluidX3D buffer (19 DDFs per cell) still fits into one allocation (5 % margin)."""
+    if not max_buffer_mb:
+        return None
+    ddf = 2 if precision in ('FP16S', 'FP16C') else 4
+    return int(0.95 * max_buffer_mb * 1048576.0 / (19 * ddf))
 
 
 # ===================================================================================================== install/build
@@ -271,8 +367,9 @@ class Plan:
         if ground == 'NONE':
             self.box_m[1] = max(self.box_m[1], t['height'] * Hm * 2)
         budget_cells = vram_mb * 1048576.0 / bytes_per_cell(precision)
-        if max_cells:
-            budget_cells = min(budget_cells, max_cells)
+        self.limit = 'budget'
+        if max_cells and max_cells < budget_cells:
+            budget_cells, self.limit = max_cells, 'buffer'
         self.reduced = False
         if 'cells' in q:  # fixed resolution: the same grid on every computer
             self.dx = Lm / float(q['cells'])
@@ -295,7 +392,7 @@ class Plan:
         # moving road: the road stands still only where the body is within this many cells of it (the tyre contact
         # patches). v0.8.0: before, it stood still under the whole footprint, which let a stagnant layer grow under
         # low cars (Octavia, Elroq) and kept their drag drifting for the whole run
-        self.road_still = max(2, int(round(ROAD_STILL_M / self.dx)))
+        self.road_still = max(3, int(round(ROAD_STILL_M / self.dx)))  # 2 cells blew up at Preview (Cupra, NaN)
         self.speed = speed_kmh / 3.6
         self.re = self.speed * Lm / NU_AIR
         self.lbm_u = LBM_U
@@ -469,6 +566,8 @@ class Runner:
         self.stopped = False
         self.proc = None
         self.frontal = None
+        self.device = {}  # FluidX3D's own report of the GPU: name, memory_mb, max_buffer_mb, unified
+        self.memory_error = None  # 'buffer' or 'total' when FluidX3D could not allocate the grid
 
     def start(self):
         flags = 0x08000000 if sys.platform == 'win32' else 0
@@ -503,6 +602,26 @@ class Runner:
     def _line(self, s):
         if not s:
             return
+        dm = DEVICE_ROW.search(s)
+        if dm and len(self.device) < 4:
+            key, val = dm.group(1), dm.group(2)
+            if key == 'Device Name' and 'name' not in self.device:
+                self.device['name'] = val.strip()
+            elif key == 'Memory, Cache':
+                m3 = re.match(r'(\d+) MB (V?)RAM', val)
+                if m3:
+                    self.device.update(memory_mb=int(m3.group(1)), unified=m3.group(2) != 'V')
+            elif key == 'Buffer Limits':
+                m3 = re.match(r'(\d+) MB global', val)
+                if m3:
+                    self.device['max_buffer_mb'] = int(m3.group(1))
+        if 'accepts a maximum buffer size of' in s:
+            self.memory_error = 'buffer'
+            m3 = re.search(r'maximum buffer size of (\d+) MB', s)
+            if m3:
+                self.device.update(max_buffer_mb=int(m3.group(1)), learned=True)
+        elif 'does not have enough memory' in s or 'CL_MEM_OBJECT_ALLOCATION_FAILURE' in s or 'error code -4.' in s:
+            self.memory_error = 'total'
         if 'BIRDAERO' in s or 'Error' in s or 'error' in s or 'Info' in s or 'Warning' in s:
             self.lines.append(s)
             self.lines = self.lines[-200:]

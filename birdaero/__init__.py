@@ -1053,7 +1053,12 @@ if bpy is not None:
         for win in wm.windows:
             for area in win.screen.areas:
                 if area.type == 'VIEW_3D':
-                    area.tag_redraw()
+                    # only the sidebar (progress, numbers): redrawing the whole view every 0.4 s re-rendered the
+                    # viewport (Material Preview, earlier results' streamlines) and took GPU time from the solver -
+                    # a 23-car batch slowed from 13 to ~50 min per car
+                    for region in area.regions:
+                        if region.type in ('UI', 'HEADER', 'TOOL_HEADER'):
+                            region.tag_redraw()
 
     # published - calibrated Cd on ten combustion cars, by type (v0.7.1); v0.6.3 had one value, 0.08, from four cars
     COMBUSTION_DCD = 0.05
@@ -1998,15 +2003,22 @@ if bpy is not None:
         obj.matrix_world = _grid_to_world(meta)
         me.materials.append(_material("BIRDaero Streamlines", _build_line_material))
         if st.line_radius > 0:
-            mod = obj.modifiers.new("Tubes", 'NODES')
-            mod.node_group = _tube_group()
-            for item in mod.node_group.interface.items_tree:
+            ng = _tube_group()
+            ident = None
+            # set the group default BEFORE assigning the group: the modifier copies the default when it gets the
+            # group, so setting it afterwards only took effect on the next update
+            for item in ng.interface.items_tree:
                 if getattr(item, 'in_out', '') == 'INPUT' and item.name == 'Radius':
                     item.default_value = st.line_radius
-                    try:  # per-modifier value (Blender 4.x); Blender 5 uses the group default above
-                        mod[item.identifier] = st.line_radius
-                    except (TypeError, KeyError):
-                        pass
+                    ident = item.identifier
+            mod = obj.modifiers.new("Tubes", 'NODES')
+            mod.node_group = ng
+            if ident:
+                try:  # per-modifier value as well
+                    mod[ident] = st.line_radius
+                except (TypeError, KeyError):
+                    pass
+            obj.update_tag()
         return obj
 
     def _build_slice(scene, st, fld, solid, meta):

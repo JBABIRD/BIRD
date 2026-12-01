@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.9.1)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.9.2)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -276,7 +276,17 @@ pass's raw Cd.
   bias depends on the body type: the Ahmed body needs a much stronger correction than a car, so choose the matching
   profile. Lift and pressure colours are not calibrated. Neither FP16C storage nor a lower lattice speed (0.05) changed
   the raw results: the bias comes from the grid resolution and the missing wall model.
-* **Real cars (v0.7.2, checked again on 29 Nov 2026).** 27 Sketchfab/game models, Fine (162–180 cells long on the
+* **Real cars, rerun with v0.9.1 (30 Nov – 1 Dec 2026).** All 27 test cars with a published value, Fine, 140 km/h,
+  moving road with the v0.8.0 road fix; table in the repository README. Average error 6.2 % (G63 aside), no
+  overall bias (+1.5 %). Above published Cd 0.23 (21 cars): 4.4 %, worst 10 %. At 0.23 or below (Taycan, Ioniq 6,
+  Avatr 12, Denza Z9 GT, Maextro S800): all read high, +14 % (+0.03 Cd) on average. A refit (electric scale
+  0.978 ± 0.020, Efficient +0.023, Sport +0.092, Standard +0.08 from one review value) would only take the error from
+  6.2 % to 5.8 % and no change exceeds about one standard error, so the constants stay. The G63 reads 0.39 against
+  0.55. The batch log and results are in `Documents\Slipstream\validation\recal_v091`.
+* **v0.9.2 changes:** during a run only the sidebar is redrawn (whole-view redraws in Material Preview with earlier
+  results showing took GPU time from the solver: 13 → ~50 min per car); the streamline tube radius applies with one
+  update.
+* **Real cars (v0.7.2, old road; kept for reference).** 27 Sketchfab/game models, Fine (162–180 cells long on the
   8 GB GPU), moving road, Car calibration, 140 km/h (the first four at 100 km/h; Cd was the same at both speeds on
   the ID.4). The models with door animations were checked and rerun; four with wrong animations were removed.
 

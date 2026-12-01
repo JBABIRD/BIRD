@@ -138,9 +138,7 @@ if bpy is not None:
         names = None
         for o in objs:
             cs = set()
-            for c in o.users_collection:
-                if c == scene.collection:
-                    continue
+            for c in _collections_of(o):
                 n, k = c.name, 0
                 while n and k < 32:
                     cs.add(n)
@@ -427,42 +425,41 @@ if bpy is not None:
 
     def _model_dims(context, st):
         """Length along the flow, overall width (mirrors included) and height of the selected model, in metres.
-        Cached until the selection, the objects' placement, their vertex counts or the nose direction change."""
+        The world-space box is cached until the selection, the objects' placement or their vertex counts change; the
+        nose direction only swaps its axes, so changing it costs nothing."""
         objs = _targets(context)
         if not objs:
             return None
         unit = context.scene.unit_settings.scale_length or 1.0
-        key = (st.forward_axis, unit,
-               tuple((o.name, len(o.data.vertices), tuple(round(v, 5) for row in o.matrix_world for v in row))
-                     for o in sorted(objs, key=lambda o: o.name)))
-        if DIM_CACHE.get('key') == key:
-            return DIM_CACHE['dims']
-        R, _ = _rotation(st)  # the model's own axes (yaw and pitch of the tunnel left out)
-        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-        dg = context.evaluated_depsgraph_get() if any(o.modifiers for o in objs) else None
-        for o in objs:
-            me, ev = o.data, None
-            if dg is not None and o.modifiers:
-                ev = o.evaluated_get(dg)
-                me = ev.to_mesh()
-            try:
-                n = len(me.vertices)
-                if n == 0:
-                    continue
-                co = np.empty(n * 3, dtype=np.float64)
-                me.vertices.foreach_get('co', co)
-            finally:
-                if ev is not None:
-                    ev.to_mesh_clear()
-            mw = np.array(o.matrix_world)
-            P = (co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]) @ R.T
-            lo, hi = np.minimum(lo, P.min(0)), np.maximum(hi, P.max(0))
+        key = tuple((o.as_pointer(), len(o.data.vertices), tuple(round(v, 5) for row in o.matrix_world for v in row))
+                    for o in sorted(objs, key=lambda o: o.name))
+        if DIM_CACHE.get('key') != key:
+            lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+            dg = context.evaluated_depsgraph_get() if any(o.modifiers for o in objs) else None
+            for o in objs:
+                me, ev = o.data, None
+                if dg is not None and o.modifiers:
+                    ev = o.evaluated_get(dg)
+                    me = ev.to_mesh()
+                try:
+                    n = len(me.vertices)
+                    if n == 0:
+                        continue
+                    co = np.empty(n * 3, dtype=np.float64)
+                    me.vertices.foreach_get('co', co)
+                finally:
+                    if ev is not None:
+                        ev.to_mesh_clear()
+                mw = np.array(o.matrix_world)
+                P = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+                lo, hi = np.minimum(lo, P.min(0)), np.maximum(hi, P.max(0))
+            DIM_CACHE['key'], DIM_CACHE['box'] = key, (lo, hi)
+        lo, hi = DIM_CACHE['box']
         if not np.all(np.isfinite(lo)):
             return None
-        ext = (hi - lo) * unit
-        dims = (float(ext[0]), float(ext[2]), float(ext[1]))  # length, width, height
-        DIM_CACHE['key'], DIM_CACHE['dims'] = key, dims
-        return dims
+        R, _ = _rotation(st)  # the model's own axes: a signed permutation of the world axes
+        ext = (np.abs(R) @ (hi - lo)) * unit
+        return (float(ext[0]), float(ext[2]), float(ext[1]))  # length, width, height
 
     LEN_STATE = {'auto': False, 'pending': False}
 
@@ -559,34 +556,80 @@ if bpy is not None:
 
     OUTPUT_RX = re.compile(r'^(BIRDaero|Slipstream) (Tunnel|Streamlines|Slice|Wheels|Plane)\b')
 
+    # Blender's Object.children and Object.users_collection scan every object / collection in the file on each
+    # call (bpy_types.py). In a file with ~10,000 objects that made selecting a car, changing the nose direction and
+    # Check Model take seconds. One pass over the file builds both maps instead (~20 ms); the maps live for a short
+    # moment so a panel redraw reuses them, and every operator that re-parents objects drops them.
+    _IDX = {'t': -1.0, 'children': None, 'colls': None}
+    IDX_TTL = 0.5  # seconds
+
+    def _index_reset():
+        _IDX['children'] = None
+
+    def _index():
+        now = time.perf_counter()
+        if _IDX['children'] is None or now - _IDX['t'] > IDX_TTL:
+            children, colls = {}, {}
+            for o in bpy.data.objects:
+                p = o.parent
+                if p is not None:
+                    children.setdefault(p.as_pointer(), []).append(o)
+            for c in bpy.data.collections:
+                for o in c.objects:
+                    colls.setdefault(o.as_pointer(), []).append(c)
+            _IDX.update(t=now, children=children, colls=colls)
+        return _IDX
+
+    def _children(o):
+        return _index()['children'].get(o.as_pointer(), ())
+
+    def _collections_of(o):
+        """Collections (not the scene's master collection) that hold the object directly."""
+        return _index()['colls'].get(o.as_pointer(), ())
+
     def _is_output(o):
         """Objects the add-on created itself must never be simulated."""
         if o.name in OUTPUT_NAMES or OUTPUT_RX.match(o.name) or 'bird_plane' in o:
             return True
-        return any(c.name == COLL_NAME or c.name.startswith(COLL_NAME + " (") for c in o.users_collection)
+        return any(c.name == COLL_NAME or c.name.startswith(COLL_NAME + " (") for c in _collections_of(o))
+
+    _TGT = {'key': None, 'out': None}
 
     def _targets(context):
         """Selected meshes plus every visible mesh below a selected object (e.g. the empty at the top of an
-        imported Sketchfab/FBX hierarchy)."""
-        sel = [o for o in context.selected_objects if not _is_output(o)]
+        imported Sketchfab/FBX hierarchy). Reused while the selection, active object and file index don't change."""
+        try:
+            selected = context.selected_objects
+        except AttributeError:
+            selected = []
         act = context.active_object
+        idx = _index()
+        key = (idx['t'], tuple(o.as_pointer() for o in selected), act.as_pointer() if act is not None else 0)
+        if _TGT['key'] == key:
+            try:
+                return [o for o in _TGT['out'] if o.name]  # raises ReferenceError if one was deleted
+            except ReferenceError:
+                pass
+        sel = [o for o in selected if not _is_output(o)]
         if not sel and act is not None and not _is_output(act):
             sel = [act]
         out, seen = [], set()
         stack = list(sel)
         while stack:
             o = stack.pop()
-            if o.name in seen or _is_output(o):
+            ptr = o.as_pointer()
+            if ptr in seen or _is_output(o):
                 continue
-            seen.add(o.name)
+            seen.add(ptr)
             try:
                 visible = o.visible_get()
             except RuntimeError:
                 visible = False
             if o.type == 'MESH' and visible:
                 out.append(o)
-            stack.extend(o.children)
-        return out
+            stack.extend(_children(o))
+        _TGT['key'], _TGT['out'] = key, out
+        return list(out)
 
     def _vertex_probes(objs):
         """World-space vertex positions and normals of the target meshes, plus per-object counts."""
@@ -2670,7 +2713,7 @@ if bpy is not None:
                 emp = bpy.data.objects.new("BIRDaero Ride (%s)" % case, None)
                 emp.empty_display_type = 'ARROWS'
                 emp.empty_display_size = 0.6
-                colls = roots[0].users_collection or [context.scene.collection]
+                colls = list(_collections_of(roots[0])) or [context.scene.collection]
                 colls[0].objects.link(emp)
                 emp.matrix_world = Matrix.Translation(pivot)
                 emp[RIDE_PROP] = 1
@@ -2683,6 +2726,7 @@ if bpy is not None:
                 t.parent = emp
                 t.matrix_parent_inverse = emp.matrix_world.inverted()
                 t.matrix_world = mw
+            _index_reset()
             emp.matrix_world = M @ emp.matrix_world
             context.view_layer.update()
             issues = _recheck(context, st, objs) or []
@@ -3793,6 +3837,7 @@ if bpy is not None:
 
     @bpy.app.handlers.persistent
     def _on_load_post(_):
+        _index_reset()
         try:
             _migrate_legacy()
         except Exception:

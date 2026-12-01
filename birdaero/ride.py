@@ -58,11 +58,10 @@ def check(T):
         pts = np.concatenate([T.reshape(-1, 3), ((T + np.roll(T, 1, axis=1)) / 2.0).reshape(-1, 3)])
     else:
         pts = T.reshape(-1, 3)
-    pts = np.unique(np.round(pts, 4), axis=0)
     mn, mx = pts.min(0), pts.max(0)
     L = mx[0] - mn[0]
     zmid, half_w = 0.5 * (mn[2] + mx[2]), 0.5 * (mx[2] - mn[2])
-    pts = pts[pts[:, 1] < mn[1] + 1.3]  # the lower part is enough
+    pts = _wheels.unique_rows(pts[pts[:, 1] < mn[1] + 1.3], 4)  # the lower part is enough
     found = []
     for axle, (a, b) in (('F', (0.04, 0.46)), ('R', (0.54, 0.98))):
         for side, s in (('L', 1.0), ('R', -1.0)):  # tunnel z = flow x up: +z is the car's left

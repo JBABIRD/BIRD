@@ -139,6 +139,12 @@ the tail, but the totals did not move: a small rear change like this is below BI
   During a run the add-on now redraws only the sidebar: redrawing the whole 3D view every 0.4 s took GPU time from
   the solver when the view was in Material Preview with earlier results showing (a batch slowed from 13 to about
   50 minutes per car). Changing the streamline tube radius now applies with one update instead of two.
+* **v0.9.3:** much faster in big files. Blender's own `Object.children` and `Object.users_collection` look through
+  every object in the file on each call; in the 10,700-object test file that made selecting a car, changing the nose
+  direction, Check Model and Level Car take seconds. The add-on now builds one index per moment instead. Measured on
+  the G-Class (707 parts): finding the selected model 2.6 s → 0.02 s, model size 2.5 s → 0.04 s (changing the nose
+  direction now reuses it), panel redraw several seconds → 0.04 s, Check Model 12.9 s → 1.1 s with identical results.
+  The ride check's duplicate-point removal is about six times faster.
 
 ## Screenshots
 

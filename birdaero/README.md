@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.9.2)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.9.3)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -283,6 +283,9 @@ pass's raw Cd.
   0.978 ± 0.020, Efficient +0.023, Sport +0.092, Standard +0.08 from one review value) would only take the error from
   6.2 % to 5.8 % and no change exceeds about one standard error, so the constants stay. The G63 reads 0.39 against
   0.55. The batch log and results are in `Documents\Slipstream\validation\recal_v091`.
+* **v0.9.3 changes:** speed in big files: one object/collection index replaces Blender's slow `children` and
+  `users_collection` lookups; the selected model and its size are cached (the nose direction only swaps axes). G-Class
+  in a 10,700-object file: selection 2.6 s → 0.02 s, Check Model 12.9 s → 1.1 s, same results.
 * **v0.9.2 changes:** during a run only the sidebar is redrawn (whole-view redraws in Material Preview with earlier
   results showing took GPU time from the solver: 13 → ~50 min per car); the streamline tube radius applies with one
   update.

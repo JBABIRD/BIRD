@@ -73,7 +73,7 @@ CALIBRATIONS = {
 # published Cd on the moving road (Octavia, Octavia Combi, Kona Electric, Polestar 3, Ioniq 6; 30 Nov 2026):
 # 0.646 +/- 0.032 (5 %), mean error 3.8 % - as good as Fine on the same cars (3.7 %). DrivAerML run 1 (fixed floor)
 # gives 0.729 here: at Zoom the fixed-floor reference no longer transfers to the moving road as it does at Fine.
-ZOOM_CALIBRATIONS = {'CAR': 0.646}
+ZOOM_CALIBRATIONS = {'CAR': 0.670}  # 16 real cars (9 at Cd <= 0.23), Dec 2026; was 0.646 on 5 cars
 
 
 def calibration_zoom(profile):

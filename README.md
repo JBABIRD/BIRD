@@ -124,7 +124,18 @@ the tail, but the totals did not move: a small rear change like this is below BI
 * **Fine Zoom** (v0.9.0, experimental): a nested run. A coarse pass covers the whole tunnel (Standard grid), then
   a box around the car runs with 360 cells along it (2× Fine), fed by the coarse pass's flow. It needs the same GPU
   memory as Fine and ~1.6–2× its time.
-  * Calibrated on five real cars: factor 0.646, average error 3.8 % (Fine 3.7 % on the same cars).
+  * Calibrated first on five real cars (factor 0.646), then on 16 (v0.9.4, factor **0.670** ± 0.014): nine slippery
+    cars published at Cd 0.23 or lower and seven normal ones. **Use it for low-drag cars:**
+
+    | Cars | Fine | Fine Zoom (0.670) |
+    |---|---|---|
+    | 9 slippery (Taycan, Ioniq 6, SU7 Max, BYD Seal, CLA EV, Model S Plaid, Avatr 12, Denza Z9 GT, Maextro S800) | 15.3 % (all high, +15 %) | 5.9 % (bias +0.5 %) |
+    | 7 normal (ID.4, Kodiaq, Polestar 2 and 3, Kona, Octavia, Octavia Combi) | 4.0 % | 6.6 % |
+
+    Fine Zoom also follows the published values more closely overall (correlation 0.81 against 0.67 at Fine).
+    The SU7 Max stays high (+20 %), the Polestar 2 low (−14 %). The EQS 580 model reads 0.202 against Mercedes' 0.20,
+    which is for the lowered car on 19-inch AMG wheels; it is left out of the fit. Below about 0.255 at Fine the
+    Results panel now suggests Fine Zoom.
   * It resolves the Octavia liftback vs estate difference that Fine couldn't: on the same grid +0.019 ± 0.006 raw
     against Škoda's +0.020.
 * **Apple Silicon and other GPUs** (v0.8.3): the grid is planned within the real GPU memory and largest memory
@@ -145,6 +156,12 @@ the tail, but the totals did not move: a small rear change like this is below BI
   the G-Class (707 parts): finding the selected model 2.6 s → 0.02 s, model size 2.5 s → 0.04 s (changing the nose
   direction now reuses it), panel redraw several seconds → 0.04 s, Check Model 12.9 s → 1.1 s with identical results.
   The ride check's duplicate-point removal is about six times faster.
+* **v0.9.4: Results Library** (the "Compare Runs" panel). Every finished run is kept on the computer with its numbers,
+  settings, car and flow field (`%LOCALAPPDATA%\BIRDaero\results\runs`, about 100 MB per run). Click a run to show
+  it: its car is shown and selected (the other cars and their results are hidden), the Results panel shows that run's
+  numbers, and the streamlines, slice and pressure / drag colours are rebuilt from that run (1–3 s). ◀ ▶ step through
+  the runs. *Find Kept Runs* adds runs made in another file whose car is in this file. Fine Zoom factor refitted on
+  16 cars (0.646 → 0.670); earlier Fine Zoom runs are shown with the new factor.
 
 ## Screenshots
 

@@ -398,6 +398,7 @@ if bpy is not None:
                                        description="Check the model for open doors, floating parts and wrong scale "
                                                    "before every run")
         check_result: StringProperty(options={'HIDDEN'})  # JSON: last model check
+        shown_run: StringProperty(options={'HIDDEN'})     # id of the run shown in the Results Library
         cmp_a: PointerProperty(type=bpy.types.Collection, name="Baseline (A)",
                                description="Collection with the baseline design")
         cmp_b: PointerProperty(type=bpy.types.Collection, name="Variant (B)",
@@ -1149,20 +1150,20 @@ if bpy is not None:
         st.cal_v = CAL_V
         st.has_result = True
 
-    def _record_history(st, meta, fin):
+    def _record_history(st, meta, fin, run=''):
         import json
         try:
             hist = json.loads(st.history or "[]")
         except ValueError:
             hist = []
-        hist.append(dict(case=meta.get('case', '?'), engine=st.engine,
+        hist.append(dict(run=run, case=meta.get('case', '?'), engine=st.engine,
                          quality={'FLUIDX3D': st.quality, 'OPENFOAM': st.of_quality}.get(st.engine, st.resolution), cells=round(meta.get('cells_along', 0)), speed=st.speed, ground=st.ground,
                          cd=round(st.cd, 4), se=round(st.se_cd, 4), cal=round(st.cal, 4), cl=round(st.cl, 4),
                          dcd=round(_extra_cd(st), 3), calv=CAL_V, ctype=('' if st.electric_car else st.combustion_type),
                          area=round(st.area, 3), drag=round(st.drag_n * (_calibrated_scale(st) if st.cal else 1.0), 1),
                          power=round(st.power_kw * (_calibrated_scale(st) if st.cal else 1.0), 2), status=fin,
                          time=time.strftime('%Y-%m-%d %H:%M')))
-        st.history = json.dumps(hist[-50:])
+        st.history = json.dumps(hist[-200:])
 
     def _poll_timer():
         if not RUN:
@@ -1218,13 +1219,16 @@ if bpy is not None:
             st.progress = 1.0 if fin in ('steady', 'done') else st.progress
             if payload:
                 _publish_numbers(st, info.get('result'), LAST['meta'])
-                _record_history(st, LAST['meta'], fin)
                 _publish_insight(st, LAST.get('aero'), LAST['meta'].get('case', ''))
+                rid = ''
                 try:
                     _save_last(st)
+                    rid = _archive_run(st)
                 except Exception:
                     import traceback
                     traceback.print_exc()
+                _record_history(st, LAST['meta'], fin, rid)
+                st.shown_run = rid
                 try:
                     build_outputs(sc, st)
                 except Exception as e:
@@ -2285,6 +2289,145 @@ if bpy is not None:
                     surf=data.get('surf'))
         return True
 
+    # ------------------------------------------------------------------ run library: every finished run kept
+    # Each finished run is kept as <data>/results/runs/<id>.json (all numbers and settings of the run, the car it
+    # belongs to, its meshes) plus <id>.pkl (its flow field, pressure and drag map). "Show" in the Results Library
+    # brings back the car, the numbers and the visuals of exactly that run.
+    RUN_KEYS = ('engine', 'quality', 'tunnel', 'ground', 'gap', 'calibration', 'electric_car', 'combustion_type',
+                'resolution', 'forward_axis', 'speed', 'real_length', 'yaw', 'pitch', 'of_quality', 'wheel_info',
+                'status', 'progress', 'has_result', 'cd', 'cl', 'cs', 'se_cd', 'se_cl', 'area', 'drag_n', 'lift_n',
+                'power_kw', 're_real', 're_sim', 'blockage', 'rate', 'note', 'eta', 'cal', 'drift', 'grid_info',
+                'case_dir', 'cal_v', 'insight', 'check_result')
+
+    def _runs_dir():
+        return os.path.join(fx_backend.data_root(), 'results', 'runs')
+
+    def _run_settings(st):
+        d = {}
+        for k in RUN_KEYS:
+            try:
+                v = getattr(st, k)
+                if hasattr(v, '__len__') and not isinstance(v, str):
+                    v = list(v)
+                json.dumps(v)
+                d[k] = v
+            except Exception:
+                pass
+        return d
+
+    def _archive_run(st):
+        """Keep this run (numbers, settings, car, flow field) under its own id. Returns the id, or ''."""
+        import shutil
+        if not LAST:
+            return ''
+        meta = LAST.get('meta', {})
+        case = meta.get('case', '') or 'model'
+        q = st.quality if st.engine == 'FLUIDX3D' else (st.of_quality if st.engine == 'OPENFOAM' else st.resolution)
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in case)[:40]
+        rid = "%s_%s_%s" % (time.strftime('%Y%m%d-%H%M%S'), safe, q)
+        d = _runs_dir()
+        os.makedirs(d, exist_ok=True)
+        pkl = os.path.join(d, rid + '.pkl')
+        if st.result_file and os.path.exists(st.result_file):
+            shutil.copyfile(st.result_file, pkl)
+        rec = dict(id=rid, case=case, quality=q, engine=st.engine, time=time.strftime('%Y-%m-%d %H:%M'),
+                   targets=list(LAST.get('targets', [])), pkl=pkl if os.path.exists(pkl) else '',
+                   calibrated_cd=round(_calibrated_cd(st), 4) if st.cal else None, settings=_run_settings(st))
+        with open(os.path.join(d, rid + '.json'), 'w', encoding='utf-8') as f:
+            json.dump(rec, f, ensure_ascii=False, indent=1)
+        return rid
+
+    def _load_run(rid):
+        path = os.path.join(_runs_dir(), rid + '.json')
+        if not rid or not os.path.exists(path):
+            return None
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+
+    def _find_layer_coll(lc, name):
+        if lc.collection.name == name:
+            return lc
+        for c in lc.children:
+            r = _find_layer_coll(c, name)
+            if r is not None:
+                return r
+        return None
+
+    def _layer_path(lc, name, path=()):
+        if lc.collection.name == name:
+            return path + (lc,)
+        for c in lc.children:
+            r = _layer_path(c, name, path + (lc,))
+            if r:
+                return r
+        return ()
+
+    def _show_case(context, case, targets):
+        """Show only this car (hide the other cars next to it and the other cars' results), select it."""
+        vl = context.view_layer
+        root = vl.layer_collection
+        path = _layer_path(root, case)
+        if path:
+            for lc in path[1:]:
+                lc.exclude = False
+                lc.hide_viewport = False
+            parent = path[-2] if len(path) > 1 else None
+            if parent is not None and parent is not root:
+                for sib in parent.children:
+                    if sib.collection.name != case:
+                        sib.hide_viewport = True
+        mine = "%s (%s)" % (COLL_NAME, case)
+        for lc in root.children:
+            n = lc.collection.name
+            if n == mine:
+                lc.exclude = False
+                lc.hide_viewport = False
+            elif n.startswith(COLL_NAME + " ("):
+                lc.hide_viewport = True
+        for o in context.selected_objects:
+            o.select_set(False)
+        objs = [bpy.data.objects.get(n) for n in targets]
+        objs = [o for o in objs if o is not None]
+        if not objs and case in bpy.data.collections:
+            objs = [o for o in bpy.data.collections[case].all_objects if o.type == 'MESH']
+        for o in objs:
+            try:
+                o.select_set(True)
+            except RuntimeError:
+                pass
+        if objs:
+            vl.objects.active = objs[0]
+        _index_reset()
+        return objs
+
+    def _restore_run(context, rec):
+        st = context.scene.birdaero
+        LEN_STATE['auto'] = True
+        try:
+            for k, v in (rec.get('settings') or {}).items():
+                if k not in RUN_KEYS:
+                    continue
+                try:
+                    setattr(st, k, v)
+                except Exception:
+                    pass
+        finally:
+            LEN_STATE['auto'] = False
+        st.length_case = _length_key(context, st) or st.length_case
+        st.cal = _zoom_cal(st.quality, st.cal)
+        LAST.clear()
+        pkl = rec.get('pkl') or ''
+        if pkl and os.path.exists(pkl):
+            st.result_file = pkl
+            _ensure_last(st)
+        st.shown_run = rec.get('id', '')
+
+    def _history_list(st):
+        try:
+            return json.loads(st.history or "[]")
+        except ValueError:
+            return []
+
     def _paint_pressure(fld, solid, meta, objs, measured=None):
         M = meta['M']
         Rg = meta['R_full']
@@ -3339,6 +3482,11 @@ if bpy is not None:
                     sub = col.row()
                     sub.scale_y = 0.7
                     sub.label(text="incl. +%.2f combustion engine (%s)" % (_extra_cd(st), st.combustion_type.title()))
+                if st.quality in ('FINE', 'STANDARD', 'PREVIEW') and st.calibration == 'CAR' and _calibrated_cd(st) < 0.255:
+                    # 17-car check (Dec 2026): cars published at 0.23 or lower read ~+15 % at Fine, ~0 % with Fine Zoom
+                    sub = col.row()
+                    sub.scale_y = 0.7
+                    sub.label(text="Low-drag car: Fine reads ~0.03 high here; Fine Zoom is closer", icon='INFO')
                 f = _calibrated_scale(st)
                 row("Calibrated drag", "%s · %s kW" % (_fmt_n(st.drag_n * f), _sig2(st.power_kw * f)))
                 col.separator()
@@ -3608,49 +3756,174 @@ if bpy is not None:
             context.scene.birdaero.history = "[]"
             return {'FINISHED'}
 
+    def _show_run(op, context, rid):
+        if RUN:
+            op.report({'WARNING'}, "A run is going on: wait until it has finished")
+            return {'CANCELLED'}
+        rec = _load_run(rid)
+        if rec is None:
+            op.report({'ERROR'}, "This run was not kept (runs from before v0.9.4 have only their numbers)")
+            return {'CANCELLED'}
+        objs = _show_case(context, rec.get('case', ''), rec.get('targets', []))
+        _restore_run(context, rec)
+        st = context.scene.birdaero
+        msg = ""
+        if LAST:
+            try:
+                build_outputs(context.scene, st)
+            except Exception as e:
+                msg = " (visuals: %s)" % e
+        else:
+            msg = " (its flow field file is missing: numbers only)"
+        for win in context.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type == 'VIEW_3D' and objs:
+                    region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+                    try:
+                        with context.temp_override(window=win, area=area, region=region):
+                            bpy.ops.view3d.view_selected()
+                    except Exception:
+                        pass
+                    break
+        cd = _calibrated_cd(st) if st.cal else None
+        op.report({'INFO'}, "%s, %s: Cd %s%s" % (rec.get('case', '?'), str(rec.get('quality', '')).title(),
+                                                  ("%.3f" % cd) if cd is not None else "-", msg))
+        _redraw_views()
+        return {'FINISHED'}
+
+    class BIRDAERO_OT_show_run(bpy.types.Operator):
+        bl_idname = "birdaero.show_run"
+        bl_label = "Show Run"
+        bl_description = ("Show this run: its car (the other cars are hidden), its numbers in the Results panel and its "
+                          "streamlines, slice and pressure / drag colours")
+        run: StringProperty()
+
+        def execute(self, context):
+            return _show_run(self, context, self.run)
+
+    class BIRDAERO_OT_step_run(bpy.types.Operator):
+        bl_idname = "birdaero.step_run"
+        bl_label = "Next Run"
+        bl_description = "Show the previous or next kept run"
+        step: IntProperty(default=1)
+
+        def execute(self, context):
+            st = context.scene.birdaero
+            ids = [h.get('run') for h in _history_list(st) if h.get('run')]
+            ids = [r for r in ids if os.path.exists(os.path.join(_runs_dir(), r + '.json'))]
+            if not ids:
+                self.report({'WARNING'}, "No kept runs yet")
+                return {'CANCELLED'}
+            i = ids.index(st.shown_run) + self.step if st.shown_run in ids else (len(ids) - 1)
+            return _show_run(self, context, ids[i % len(ids)])
+
+    class BIRDAERO_OT_import_runs(bpy.types.Operator):
+        bl_idname = "birdaero.import_runs"
+        bl_label = "Find Kept Runs"
+        bl_description = ("Add runs kept on this computer that are not listed yet (e.g. runs made in another file) "
+                          "to the Results Library. Only runs whose car is in this file are added")
+        def execute(self, context):
+            st = context.scene.birdaero
+            hist = _history_list(st)
+            have = {h.get('run') for h in hist}
+            d = _runs_dir()
+            added = 0
+            for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+                if not fn.endswith('.json') or fn[:-5] in have:
+                    continue
+                try:
+                    with open(os.path.join(d, fn), encoding='utf-8') as f:
+                        rec = json.load(f)
+                except Exception:
+                    continue
+                if rec.get('case') not in bpy.data.collections:
+                    continue
+                g = rec.get('settings') or {}
+                hist.append(dict(run=rec['id'], case=rec['case'], engine=rec.get('engine', 'FLUIDX3D'),
+                                 quality=rec.get('quality', ''), cd=g.get('cd', 0.0), se=g.get('se_cd', 0.0),
+                                 cal=g.get('cal', 0.0), calv=g.get('cal_v', 0), cl=g.get('cl', 0.0),
+                                 dcd=0.0 if g.get('electric_car', True) else 1.0,
+                                 ctype='' if g.get('electric_car', True) else g.get('combustion_type', ''),
+                                 area=g.get('area', 0.0), speed=g.get('speed', 0.0), status=g.get('status', ''),
+                                 time=rec.get('time', '')))
+                added += 1
+                # the same run listed without its id (made by a version that did not keep runs): drop that line
+                cd = round(g.get('cd', 0.0), 4)
+                hist = [h for h in hist if h.get('run') or not (h.get('case') == rec['case'] and
+                        str(h.get('quality', '')) == str(rec.get('quality', '')) and abs(h.get('cd', 0.0) - cd) < 6e-5)]
+            hist.sort(key=lambda h: h.get('time', ''))
+            st.history = json.dumps(hist[-200:])
+            self.report({'INFO'}, "%d kept run(s) added" % added)
+            _redraw_views()
+            return {'FINISHED'}
+
+    ZOOM_OLD_CAL = (0.646,)  # Fine Zoom factors of earlier versions, shown with the current factor
+
+    def _zoom_cal(quality, cal):
+        if quality == 'ZOOM' and any(abs(cal - c) < 5e-4 for c in ZOOM_OLD_CAL):
+            return fx_backend.ZOOM_CALIBRATIONS.get('CAR', cal)
+        return cal
+
+    def _hist_cd_text(h):
+        cd, cal = h.get('cd', 0.0), _zoom_cal(str(h.get('quality', '')), h.get('cal', 0.0))
+        if h.get('engine') == 'OPENFOAM':
+            return "%.3f" % cd
+        dcd = (COMBUSTION_TYPES.get(h.get('ctype') or 'STANDARD', COMBUSTION_DCD) if h.get('dcd', 0.0) > 0 else 0.0)
+        if not cal:
+            return "- (%.3f)" % cd
+        return "%.3f (%.3f)" % (cd * _car_cal(cal, h.get('calv', 0)) + dcd, cd)
+
     class BIRDAERO_PT_history(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
         bl_region_type = 'UI'
         bl_category = "BIRDaero"
-        bl_label = "Compare Runs"
+        bl_label = "Results Library"
         bl_parent_id = "BIRDAERO_PT_main"
         bl_options = {'DEFAULT_CLOSED'}
 
         def draw(self, context):
-            import json
             st = context.scene.birdaero
             L = self.layout
-            try:
-                hist = json.loads(st.history or "[]")
-            except ValueError:
-                hist = []
+            hist = _history_list(st)
+            row = L.row(align=True)
+            row.operator("birdaero.step_run", text="", icon='TRIA_LEFT').step = -1
+            cur = next((h for h in hist if h.get('run') and h.get('run') == st.shown_run), None)
+            row.label(text=("%s · %s" % (cur.get('case', '?')[:22], str(cur.get('quality', '')).title()))
+                      if cur else "Click a run to show it")
+            row.operator("birdaero.step_run", text="", icon='TRIA_RIGHT').step = 1
             if not hist:
                 L.label(text="Finished runs are listed here")
+                L.operator("birdaero.import_runs", icon='FILE_REFRESH')
                 return
             col = L.column(align=True)
-            hdr = col.split(factor=0.38)
-            hdr.label(text="Model")
+            hdr = col.split(factor=0.48)
+            hdr.label(text="Car")
             r = hdr.split(factor=0.36)
             r.label(text="Quality")
             r.label(text="Cd cal. (raw)")
-            for h in reversed(hist[-12:]):
-                row = col.split(factor=0.38)
-                row.label(text=h.get('case', '?')[:18])
+            for h in reversed(hist[-40:]):
+                rid = h.get('run', '')
+                row = col.split(factor=0.48, align=True)
+                if rid:
+                    op = row.operator("birdaero.show_run", text=h.get('case', '?')[:22],
+                                      icon='RADIOBUT_ON' if rid == st.shown_run else 'RESTRICT_VIEW_OFF',
+                                      depress=(rid == st.shown_run))
+                    op.run = rid
+                else:
+                    row.label(text=h.get('case', '?')[:22], icon='BLANK1')
                 r = row.split(factor=0.36)
                 q = str(h.get('quality', '')).title()
                 if h.get('engine') == 'OPENFOAM':
                     q = "OF " + {'Standard': 'Std'}.get(q, q)
                 r.label(text=q[:8])
-                cd, cal = h.get('cd', 0.0), h.get('cal', 0.0)
-                if h.get('engine') == 'OPENFOAM':
-                    r.label(text="%.3f" % cd)
-                else:
-                    dcd = (COMBUSTION_TYPES.get(h.get('ctype') or 'STANDARD', COMBUSTION_DCD)
-                           if h.get('dcd', 0.0) > 0 else 0.0)  # older runs stored the offset of their version
-                    r.label(text=("%.3f (%.3f)" % (cd * _car_cal(cal, h.get('calv', 0)) + dcd, cd)) if cal else ("- (%.3f)" % cd))
-            if any(h.get('engine') == 'OPENFOAM' for h in hist[-12:]):
+                r.label(text=_hist_cd_text(h))
+            if len(hist) > 40:
+                L.label(text="%d older runs not listed" % (len(hist) - 40))
+            if any(h.get('engine') == 'OPENFOAM' for h in hist[-40:]):
                 L.label(text="OF = OpenFOAM: Cd needs no calibration")
-            L.operator("birdaero.clear_history", icon='TRASH')
+            row = L.row(align=True)
+            row.operator("birdaero.import_runs", icon='FILE_REFRESH')
+            row.operator("birdaero.clear_history", text="Clear List", icon='TRASH')
 
     class BIRDAERO_PT_visuals(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
@@ -3848,7 +4121,7 @@ if bpy is not None:
         _on_load_post(None)
         return None
 
-    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_measure_length,
+    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_show_run, BIRDAERO_OT_step_run, BIRDAERO_OT_import_runs, BIRDAERO_OT_measure_length,
                BIRDAERO_OT_check_model, BIRDAERO_OT_forget_device, BIRDAERO_OT_level_car, BIRDAERO_OT_unlevel_car, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
                BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_insight, BIRDAERO_PT_compare, BIRDAERO_PT_history,
                BIRDAERO_PT_visuals)

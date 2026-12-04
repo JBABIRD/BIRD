@@ -13,9 +13,23 @@ import numpy as np
 ZONES = ('FRONT', 'UPPER', 'MIRRORS', 'WHEELS', 'UNDER', 'REAR')
 ZONE_LABEL = {'FRONT': "Front end", 'UPPER': "Upper body & sides", 'MIRRORS': "Mirrors",
               'WHEELS': "Wheels & arches", 'UNDER': "Underbody", 'REAR': "Rear end"}
-# Typical share of the total drag on a closed (no cooling flow) passenger-car model, % - literature values for
-# passenger cars (Hucho; Wolf-Heinrich), refined with BIRDaero runs as they come in. Used only to say "above typical".
+# Literature shares of the drag of a closed passenger car, % (Hucho; Wolf-Heinrich). Kept for reference only: since v0.9.5
+# an area is compared with the other cars run at the same quality (see fleet_baseline), because the shares that BIRDaero
+# measures depend on the solver mode (Fine: front 45 %, Zoom: front 56 %) and do not match the literature values.
 TYPICAL = {'FRONT': 15.0, 'UPPER': 12.0, 'MIRRORS': 4.0, 'WHEELS': 27.0, 'UNDER': 14.0, 'REAR': 28.0}
+
+# Shipped reference: median and robust spread (1.48 x MAD) of the zone shares, % - the 13 cars of the 4 Dec 2026 library at
+# Zoom and the 5 cars at Fine (the spread is never below MIN_SPREAD), all v0.9.4 runs on the 4070. Used until the user's own library has MIN_FLEET other cars.
+FLEET_DEFAULT = {
+    'ZOOM': dict(n=13, median=dict(FRONT=55.6, UPPER=17.3, MIRRORS=1.5, WHEELS=10.5, UNDER=0.0, REAR=19.2),
+                 spread=dict(FRONT=3.0, UPPER=1.6, MIRRORS=1.5, WHEELS=6.1, UNDER=3.7, REAR=5.5)),
+    'FINE': dict(n=5, median=dict(FRONT=45.2, UPPER=13.7, MIRRORS=2.0, WHEELS=3.4, UNDER=7.6, REAR=27.7),
+                 spread=dict(FRONT=1.5, UPPER=1.5, MIRRORS=1.5, WHEELS=2.8, UNDER=3.6, REAR=1.5)),
+}
+MIN_FLEET = 4          # other cars at the same quality needed to use the user's own library
+MIN_SPREAD = 1.5       # points; a zone spread below this is treated as this
+OUTLIER_K = 2.0        # an area stands out when it is this many spreads above the median ...
+OUTLIER_MIN = 2.0      # ... and at least this many points
 
 SUGGEST = {
     'FRONT': ("Front end", [
@@ -51,6 +65,8 @@ def _zone_masks(pos, dx):
     zc = 0.5 * (np.percentile(z, 0.5) + np.percentile(z, 99.5))
     az = np.abs(z - zc)
     m = 1.0 / dx  # cells per metre
+    if not 2.0 < L * dx < 9.0:  # a wrong Real Length (e.g. 1.3 m) would make every area collapse into one: assume 4.8 m
+        m = L / 4.8
     mid = (x > xmin + 0.45 * L) & (x < xmin + 0.85 * L)
     hw = np.percentile(az[mid], 99.0) if mid.any() else np.percentile(az, 99.0)  # body half-width without mirrors
     # axles: where the tyres touch the road (lowest cells), split into front and rear
@@ -136,26 +152,118 @@ def analyse(pos, F, frontal_cells, u0, dx, cal=1.0, n_curve=160, n_spots=5):
                 geom=geom, cells=int(len(pos)))
 
 
-def suggestions(an, electric=True, limit=4):
-    """Design hints for the areas whose share of the drag is clearly above typical, biggest excess first.
-    Returns a list of (area label, share %, typical %, [hints])."""
-    out = []
+def valid_shares(zones):
+    """Zone shares (%) of one run as a dict, or None when the analysis is unusable (all drag in one area, no front
+    end: a wrong scale or a broken solid)."""
+    try:
+        sh = {k: float(zones[k]['share'] if isinstance(zones[k], dict) else zones[k]) for k in ZONES}
+    except (KeyError, TypeError, ValueError):
+        return None
+    if max(sh.values()) >= 90.0 or sh['FRONT'] < 5.0 or abs(sum(sh.values()) - 100.0) > 1.0:
+        return None
+    return sh
+
+
+def _median_spread(rows):
+    med, spr = {}, {}
     for k in ZONES:
-        z = an['zones'].get(k)
+        v = np.array([r[k] for r in rows], dtype=np.float64)
+        m = float(np.median(v))
+        med[k] = m
+        spr[k] = max(MIN_SPREAD, 1.4826 * float(np.median(np.abs(v - m))))
+    return med, spr
+
+
+def fleet_baseline(records, quality, exclude_case=None):
+    """Reference shares for the cars run at this quality. records: dicts with case, quality, engine, time, zones (share
+    per area). One run per car (the latest valid one); the car being looked at is left out. Uses the user's own library
+    when it holds MIN_FLEET other cars, otherwise the shipped FLEET_DEFAULT. Returns dict(n, median, spread, source)
+    or None when there is nothing to compare with at this quality."""
+    last = {}
+    for r in sorted(records, key=lambda r: r.get('time', '')):
+        if r.get('quality') != quality or r.get('engine', 'FLUIDX3D') != 'FLUIDX3D' or r.get('case') == exclude_case:
+            continue
+        sh = valid_shares(r.get('zones') or {})
+        if sh:
+            last[r.get('case')] = sh
+    if len(last) >= MIN_FLEET:
+        med, spr = _median_spread(list(last.values()))
+        return dict(n=len(last), median=med, spread=spr, source='library')
+    d = FLEET_DEFAULT.get(quality)
+    if d:
+        return dict(n=d['n'], median=dict(d['median']), spread=dict(d['spread']), source='shipped')
+    return None
+
+
+def outliers(an_zones, base):
+    """Areas clearly above the reference cars: {zone: excess in points}. Only the high side counts (a low share is
+    not a problem)."""
+    out = {}
+    if not base:
+        return out
+    for k in ZONES:
+        z = an_zones.get(k)
         if not z:
             continue
-        share, typ = z['share'], TYPICAL[k]
-        excess = share - typ
-        if share >= 1.25 * typ and excess >= 3.0:
+        ex = z['share'] - base['median'][k]
+        if ex >= max(OUTLIER_K * base['spread'][k], OUTLIER_MIN):
+            out[k] = ex
+    return out
+
+
+def spot_place(spot, geom, dx):
+    """Where a hot spot is, in words: 'centre, 0.42 m above the road, 0.3 m behind the nose'."""
+    try:
+        x, y, z = spot['pos']
+        L = geom['L'] * dx
+        if not 2.0 < L < 9.0:
+            return "%d%% along the car" % round(100.0 * (x - geom['xmin']) / geom['L'])
+        along = (x - geom['xmin']) * dx
+        height = max(0.0, (y - geom['ymin']) * dx)
+        side = (z - geom['zc']) * dx
+        pos = "centre" if abs(side) < 0.2 else "%.1f m off-centre" % abs(side)
+        where = ("%.1f m behind the nose" % along) if along < 0.5 * L else ("%.1f m before the tail" % (L - along))
+        return "%s, %.2f m above the road, %s" % (pos, height, where)
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def suggestions(an, electric=True, limit=4, base=None, cd=None):
+    """Design hints per area. an: dict with zones (and spots, geom, dx when known); base: fleet_baseline().
+    cd: calibrated Cd, to size an area in counts (1 count = 0.001 Cd).
+
+    With a baseline, the areas that stand out against the reference cars come first (kind 'outlier', biggest excess
+    first). When none stands out, the zones of the largest hot spots follow (kind 'hotspot'): lower confidence, since the
+    front stagnation and the wake always cost drag. Without a baseline the list is empty.
+    Returns a list of dicts: zone, label, kind, share, ref (median share of the other cars or None), counts, where, hints."""
+    zones = an.get('zones', {})
+    spots = an.get('spots') or []
+    geom, dx = an.get('geom') or {}, an.get('dx') or 0.0
+    res = []
+    if base:
+        out = outliers(zones, base)
+        for k, ex in sorted(out.items(), key=lambda t: -t[1])[:limit]:
             label, hints = SUGGEST[k]
-            out.append((excess, label, share, typ, hints))
-    out.sort(key=lambda t: -t[0])
-    res = [(label, share, typ, hints) for _, label, share, typ, hints in out[:limit]]
+            top = next((s for s in spots if s.get('zone') == k), None)
+            res.append(dict(zone=k, label=label, kind='outlier', share=zones[k]['share'], ref=base['median'][k],
+                            counts=(ex / 100.0 * cd * 1000.0) if cd else None,
+                            where=spot_place(top, geom, dx) if top else '', hints=list(hints)))
+        if not res:
+            seen = set()
+            for s in spots:
+                k = s.get('zone')
+                if k in seen or k not in SUGGEST or len(res) >= min(limit, 2):
+                    continue
+                seen.add(k)
+                label, hints = SUGGEST[k]
+                res.append(dict(zone=k, label=label, kind='hotspot', share=zones.get(k, {}).get('share', 0.0),
+                                ref=base['median'][k], counts=(s['share'] / 100.0 * cd * 1000.0) if cd else None,
+                                where=spot_place(s, geom, dx), hints=list(hints), spot_share=s['share']))
     if not electric:
-        res.append(("Cooling (combustion car)", 0.0, 0.0,
-                    ["The model has a closed front, so cooling drag is only estimated (Combustion type). Grille "
-                     "shutters and ducted radiators that send the air out through the wheel arches or the bonnet "
-                     "save the most."]))
+        res.append(dict(zone='COOLING', label="Cooling (combustion car)", kind='note', share=0.0, ref=None, counts=None,
+                        where='', hints=["The model has a closed front, so cooling drag is only estimated (Combustion "
+                                         "type). Grille shutters and ducted radiators that send the air out through "
+                                         "the wheel arches or the bonnet save the most."]))
     return res
 
 

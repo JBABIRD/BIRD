@@ -1,4 +1,4 @@
-# BIRDaero Blender add-on – virtual wind tunnel (v0.9.4)
+# BIRDaero Blender add-on – virtual wind tunnel (v0.9.5)
 
 Formerly "BIRD" (v0.5.5–v0.6.3) and "Slipstream Aero" (up to v0.5.4). From v0.7.0 everything is called BIRDaero:
 the add-on and its sidebar tab, the operators and settings, the result objects ("BIRDaero Tunnel", "BIRDaero Plane …"),
@@ -283,6 +283,7 @@ pass's raw Cd.
   0.978 ± 0.020, Efficient +0.023, Sport +0.092, Standard +0.08 from one review value) would only take the error from
   6.2 % to 5.8 % and no change exceeds about one standard error, so the constants stay. The G63 reads 0.39 against
   0.55. The batch log and results are in `Documents\Slipstream\validation\recal_v091`.
+* **v0.9.5 changes:** suggestions compare each area with the other cars run at the same quality (Fine Zoom front end is about 56 %, not the literature 15 %), mark only clear outliers, size them in counts and say where on the car; without an outlier the biggest hot spots are shown. *Update Comparison Data* for older runs. Real Length errors no longer collapse the areas. Taycan 0.209 and Ioniq 6 0.223 at Fine Zoom.
 * **v0.9.4 changes:** Results Library: every run kept (numbers, settings, car, flow field); click a run to show its
   car, numbers and visuals; ◀ ▶ step through runs; *Find Kept Runs*. Fine Zoom factor 0.670 from 16 cars (slippery cars:
   Fine +15 % high, Fine Zoom 5.9 %); the Results panel suggests Fine Zoom below Cd ~0.255. Results in

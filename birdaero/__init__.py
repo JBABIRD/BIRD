@@ -1510,7 +1510,7 @@ if bpy is not None:
             st.insight = ""
             return
         keep = dict(case=case, zones=an['zones'], spots=an['spots'], cal=an['cal'], total_raw=an['total_raw'],
-                    xmin=an['geom']['xmin'], xmax=an['geom']['xmax'], dx=an.get('dx', 0.0),
+                    xmin=an['geom']['xmin'], xmax=an['geom']['xmax'], dx=an.get('dx', 0.0), geom=an['geom'],
                     curve_x=[round(v, 4) for v in an['curve_x']], curve=[round(v, 5) for v in an['curve']],
                     electric=bool(st.electric_car))
         if an.get('slices') is not None:
@@ -2333,6 +2333,9 @@ if bpy is not None:
         rec = dict(id=rid, case=case, quality=q, engine=st.engine, time=time.strftime('%Y-%m-%d %H:%M'),
                    targets=list(LAST.get('targets', [])), pkl=pkl if os.path.exists(pkl) else '',
                    calibrated_cd=round(_calibrated_cd(st), 4) if st.cal else None, settings=_run_settings(st))
+        zs = _zone_shares(LAST.get('aero'))
+        if zs:
+            rec['zones'] = zs  # the other cars' reference for "Where the Drag Comes From" (v0.9.5)
         with open(os.path.join(d, rid + '.json'), 'w', encoding='utf-8') as f:
             json.dump(rec, f, ensure_ascii=False, indent=1)
         return rid
@@ -2343,6 +2346,53 @@ if bpy is not None:
             return None
         with open(path, encoding='utf-8') as f:
             return json.load(f)
+
+    def _zone_shares(an):
+        """Share of the drag per area of one analysis, rounded, or None."""
+        try:
+            return {k: round(float(an['zones'][k]['share']), 2) for k in aero.ZONES}
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    FLEET_CACHE = {}
+
+    def _fleet_records():
+        """The kept runs' zone shares (one small read of the .json files, cached until the folder changes)."""
+        d = _runs_dir()
+        try:
+            names = [fn for fn in os.listdir(d) if fn.endswith('.json')]
+            stamp = (len(names), max((os.path.getmtime(os.path.join(d, fn)) for fn in names), default=0.0))
+        except OSError:
+            return []
+        if FLEET_CACHE.get('stamp') == stamp:
+            return FLEET_CACHE['recs']
+        recs, missing = [], []
+        for fn in sorted(names):
+            try:
+                with open(os.path.join(d, fn), encoding='utf-8') as f:
+                    r = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if r.get('zones'):
+                recs.append(dict(case=r.get('case'), quality=r.get('quality'), engine=r.get('engine', 'FLUIDX3D'),
+                                 time=r.get('time', ''), zones=r['zones']))
+            elif r.get('engine', 'FLUIDX3D') == 'FLUIDX3D' and r.get('pkl') and os.path.exists(r['pkl']):
+                missing.append(fn)
+        FLEET_CACHE.update(stamp=stamp, recs=recs, missing=missing)
+        return recs
+
+    def _fleet_missing():
+        """Kept FluidX3D runs whose .json has no zone shares yet (made before v0.9.5), with a flow field to read them from."""
+        _fleet_records()
+        return FLEET_CACHE.get('missing', [])
+
+    def _shown_case(st):
+        """The car whose result is on show (to leave it out of its own reference)."""
+        c = (LAST or {}).get('meta', {}).get('case', '') if LAST else ''
+        if c:
+            return c
+        ins = _insight(st)
+        return (ins or {}).get('case', '')
 
     def _find_layer_coll(lc, name):
         if lc.collection.name == name:
@@ -3630,18 +3680,22 @@ if bpy is not None:
                     msg += " It changed most " + where + "."
                 for ln in _wrap(msg, _chars(context, 70)):
                     box.label(text=ln, icon='ERROR' if ln == _wrap(msg, _chars(context, 70))[0] else 'BLANK1')
+            zones = ins.get('zones', {})
+            base = aero.fleet_baseline(_fleet_records(), st.quality, exclude_case=_shown_case(st))
+            above = aero.outliers(zones, base)
             col = L.column(align=True)
             col.label(text="Drag by area (share · Cd):")
-            zones = ins.get('zones', {})
             for k in sorted(zones, key=lambda z: -zones[z]['share']):
                 z = zones[k]
                 sp = col.split(factor=0.5)
-                above = z['share'] >= 1.25 * aero.TYPICAL[k] and z['share'] - aero.TYPICAL[k] >= 3.0
-                sp.label(text=aero.ZONE_LABEL[k], icon='TRIA_UP' if above else 'BLANK1')
+                sp.label(text=aero.ZONE_LABEL[k], icon='TRIA_UP' if k in above else 'BLANK1')
                 sp.label(text="%d%%  ·  %.3f" % (round(z['share']), z['cd']))
             sub = col.row()
             sub.scale_y = 0.7
-            sub.label(text="\u25b2 above typical for a car · areas found from the shape")
+            if base:
+                sub.label(text="\u25b2 clearly above the other cars at %s (%d)" % (st.quality.title(), base['n']))
+            else:
+                sub.label(text="Not enough runs at this quality to compare with")
             spots = ins.get('spots') or []
             if spots:
                 L.label(text="Hot spots (numbered in the viewport):")
@@ -3649,22 +3703,50 @@ if bpy is not None:
                 for i, spt in enumerate(spots[:5]):
                     c.label(text="%d  %s · %d%% of the positive drag" % (i + 1, aero.ZONE_LABEL.get(spt['zone'], ''),
                                                                          round(spt['share'])))
-            sug = aero.suggestions(dict(zones=zones), electric=ins.get('electric', True))
-            if sug:
+            geom = ins.get('geom')  # not in the insight of runs restored from before v0.9.5: take it from the loaded result
+            if not geom and LAST and (LAST.get('aero') or {}).get('geom') and LAST.get('meta', {}).get('case') == ins.get('case'):
+                geom = LAST['aero']['geom']
+            an = dict(zones=zones, spots=spots, dx=ins.get('dx', 0.0), geom=geom or {})
+            sug = aero.suggestions(an, electric=ins.get('electric', True), base=base,
+                                   cd=_calibrated_cd(st) if st.cal else None)
+            n = _chars(context, 70)
+            if base and sug and sug[0]['kind'] == 'hotspot':
                 L.label(text="Suggestions:", icon='OUTLINER_OB_LIGHT')
-                n = _chars(context, 70)
-                for label, share, typ, hints in sug:
-                    box = L.box()
-                    col = box.column(align=True)
-                    col.label(text=label + ("  (%d%%, typical %d%%)" % (round(share), round(typ)) if typ else ""))
-                    col.scale_y = 0.8
-                    for h in hints:
-                        lines = _wrap(h, n)
-                        for j, ln in enumerate(lines):
-                            col.label(text=("\u2022 " if j == 0 else "   ") + ln)
+                for ln in _wrap("No area stands out against the %d other cars at %s. The biggest hot spots are the best "
+                                "places to start (lower confidence: the nose and the wake always cost drag)."
+                                % (base['n'], st.quality.title()), n):
+                    r = L.row()
+                    r.scale_y = 0.7
+                    r.label(text=ln)
+            elif sug:
+                L.label(text="Suggestions:", icon='OUTLINER_OB_LIGHT')
+            for it in sug:
+                box = L.box()
+                col = box.column(align=True)
+                if it['kind'] == 'outlier':
+                    head = "%s  (%d%%, other cars %d%%)" % (it['label'], round(it['share']), round(it['ref']))
+                elif it['kind'] == 'hotspot':
+                    head = "%s  (hot spot %d%% of the positive drag)" % (it['label'], round(it['spot_share']))
+                else:
+                    head = it['label']
+                col.label(text=head)
+                col.scale_y = 0.8
+                if it['counts'] and it['kind'] == 'outlier':
+                    col.label(text="   about %d counts above the other cars" % max(1, round(it['counts'])))
+                elif it['counts'] and it['kind'] == 'hotspot':
+                    col.label(text="   about %d counts at this spot" % max(1, round(it['counts'])))
+                if it['where']:
+                    for ln in _wrap("Worst place: " + it['where'], n):
+                        col.label(text="   " + ln)
+                for h in it['hints']:
+                    for j, ln in enumerate(_wrap(h, n)):
+                        col.label(text=("\u2022 " if j == 0 else "   ") + ln)
+            if sug:
                 sub = L.row()
                 sub.scale_y = 0.7
                 sub.label(text="Ideas to try, not promised gains: check them with Variant Compare.")
+            if _fleet_missing():
+                L.operator("birdaero.fleet_data", icon='FILE_REFRESH')
 
     class BIRDAERO_PT_compare(bpy.types.Panel):
         bl_space_type = 'VIEW_3D'
@@ -3816,6 +3898,43 @@ if bpy is not None:
                 return {'CANCELLED'}
             i = ids.index(st.shown_run) + self.step if st.shown_run in ids else (len(ids) - 1)
             return _show_run(self, context, ids[i % len(ids)])
+
+    class BIRDAERO_OT_fleet_data(bpy.types.Operator):
+        bl_idname = "birdaero.fleet_data"
+        bl_label = "Update Comparison Data"
+        bl_description = ("Read the drag areas of the kept runs that were made before v0.9.5, so each car can be compared "
+                          "with the other cars (takes a few seconds per run, once)")
+
+        def execute(self, context):
+            d = _runs_dir()
+            todo = _fleet_missing()
+            wm = context.window_manager
+            wm.progress_begin(0, max(1, len(todo)))
+            done = 0
+            for i, fn in enumerate(todo):
+                wm.progress_update(i)
+                path = os.path.join(d, fn)
+                try:
+                    import pickle
+                    with open(path, encoding='utf-8') as f:
+                        rec = json.load(f)
+                    with open(rec['pkl'], 'rb') as f:
+                        data = pickle.load(f)
+                    zs = _zone_shares(data.get('aero'))
+                    del data
+                    if not zs:
+                        continue
+                    rec['zones'] = zs
+                    with open(path, 'w', encoding='utf-8') as f:
+                        json.dump(rec, f, ensure_ascii=False, indent=1)
+                    done += 1
+                except Exception:
+                    continue
+            wm.progress_end()
+            FLEET_CACHE.clear()
+            self.report({'INFO'}, "%d run(s) updated" % done)
+            _redraw_views()
+            return {'FINISHED'}
 
     class BIRDAERO_OT_import_runs(bpy.types.Operator):
         bl_idname = "birdaero.import_runs"
@@ -4121,7 +4240,7 @@ if bpy is not None:
         _on_load_post(None)
         return None
 
-    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_show_run, BIRDAERO_OT_step_run, BIRDAERO_OT_import_runs, BIRDAERO_OT_measure_length,
+    CLASSES = (BirdaeroPreferences, BirdaeroSettings, BIRDAERO_OT_run, BIRDAERO_OT_check_openfoam, BIRDAERO_OT_stop, BIRDAERO_OT_update, BIRDAERO_OT_clear, BIRDAERO_OT_add_plane, BIRDAERO_OT_remove_planes, BIRDAERO_OT_remove_plane, BIRDAERO_OT_pressure_view, BIRDAERO_OT_reset, BIRDAERO_OT_clear_history, BIRDAERO_OT_show_run, BIRDAERO_OT_step_run, BIRDAERO_OT_import_runs, BIRDAERO_OT_fleet_data, BIRDAERO_OT_measure_length,
                BIRDAERO_OT_check_model, BIRDAERO_OT_forget_device, BIRDAERO_OT_level_car, BIRDAERO_OT_unlevel_car, BIRDAERO_OT_select_parts, BIRDAERO_OT_compare, BIRDAERO_OT_compare_stop,
                BIRDAERO_PT_main, BIRDAERO_PT_results, BIRDAERO_PT_insight, BIRDAERO_PT_compare, BIRDAERO_PT_history,
                BIRDAERO_PT_visuals)

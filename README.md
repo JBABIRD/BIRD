@@ -116,7 +116,7 @@ the tail, but the totals did not move: a small rear change like this is below BI
 
 ### New in v0.8.0
 * **Check Model** before every run: size and proportions, floating parts, open doors, animated parts.
-* **Where the Drag Comes From**: drag map on the car, build-up curve, hot spots, drag by area against typical shares,
+* **Where the Drag Comes From**: drag map on the car, build-up curve, hot spots, drag by area against the other cars at the same quality,
   and suggestions for the areas well above typical.
 * **Variant Compare**: two designs on exactly the same grid; difference in counts ± uncertainty, Δ Cd·A, kW and
   kWh/100 km at 130 km/h, and which areas changed.
@@ -156,6 +156,16 @@ the tail, but the totals did not move: a small rear change like this is below BI
   the G-Class (707 parts): finding the selected model 2.6 s → 0.02 s, model size 2.5 s → 0.04 s (changing the nose
   direction now reuses it), panel redraw several seconds → 0.04 s, Check Model 12.9 s → 1.1 s with identical results.
   The ride check's duplicate-point removal is about six times faster.
+* **v0.9.5: suggestions that fit the car** ("Where the Drag Comes From"). The fixed "typical" shares were wrong for
+  BIRDaero's own solver modes (Fine puts about 45 % of the drag on the front end, Fine Zoom about 56 %), so every Fine Zoom
+  car got the same two hints. Each area is now compared with the **other cars run at the same quality** (the median of the
+  kept runs, one per car; the 13 Fine Zoom and 5 Fine cars of the 4 Dec 2026 library are built in until you have four
+  of your own). An area is marked ▲ and gets hints only when it is clearly above them (at least two spreads and
+  three points), with its size in counts (0.001 Cd) and the worst place on the car (height, side, distance from the nose
+  or tail). When no area stands out, the two biggest hot spots are shown instead, labelled lower confidence. New runs keep
+  their drag areas in the run file; *Update Comparison Data* reads them from runs kept before v0.9.5 (once). A wrong Real
+  Length (e.g. 1.3 m for a car) no longer collapses all areas into "Wheels". On the 4 Dec 2026 data the Taycan (Fine Zoom
+  0.209, published 0.22) and Ioniq 6 (0.223, published 0.21) stand out in no area.
 * **v0.9.4: Results Library** (the "Compare Runs" panel). Every finished run is kept on the computer with its numbers,
   settings, car and flow field (`%LOCALAPPDATA%\BIRDaero\results\runs`, about 100 MB per run). Click a run to show
   it: its car is shown and selected (the other cars and their results are hidden), the Results panel shows that run's
